@@ -15,6 +15,7 @@
 // 可选配置（写在 profile 的 cordis.patch.yml 里，按 id: dsh-douyin-helper 覆盖）：
 //   home        运行环境和数据放哪
 //   dataDir     数据单独放哪（写了这个，设置页就不能再改数据位置）
+//   checkUpdates  false：不自动去 npm 查新版本（设置页上手动“检查更新”还能用）
 //   python      指定用哪个 Python 3.11 / 3.12（python.exe 的完整路径）
 //   pipIndex    指定装依赖用的下载源（默认依次试清华、PyPI 官方、阿里云）
 //   jianyingMcp 设成 false 就不在 DeepSeek 里挂剪映工具（软件自己剪视频不受影响）
@@ -26,12 +27,15 @@ import { fileURLToPath } from 'node:url'
 import { ensureRuntime, engineEnv, killTree, logError, resolveLayout } from './plugin/runtime.mjs'
 import { checkTarget, clearPointer, copyTree, fmtBytes, hasData, markData, missingReason, removeTree, samePath, writePointer } from './plugin/datadir.mjs'
 import { Progress } from './plugin/progress.mjs'
+import { CHECK_DELAY_MS, CHECK_EVERY_MS, checkLatest } from './plugin/update.mjs'
 import { ENGINE_ACTIONS, HOST_ACTIONS, asArgs, callEngine, loadServiceBase, makeServiceClass, slimState } from './plugin/panel.mjs'
 
 export const name = 'dsh-douyin-helper'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
-const PKG_VERSION = (() => { try { return JSON.parse(fs.readFileSync(join(ROOT, 'package.json'), 'utf8')).version || '' } catch { return '' } })()
+const PKG = (() => { try { return JSON.parse(fs.readFileSync(join(ROOT, 'package.json'), 'utf8')) } catch { return {} } })()
+const PKG_VERSION = PKG.version || ''
+const PKG_NAME = PKG.name || name
 const MAX_RESTARTS = 3
 const STOP_WAIT_MS = 25000
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
@@ -156,6 +160,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
     engine: { running: false, pid: 0, startedAt: 0, restarts: 0, lastExit: '' },
     move: { state: 'idle', text: '', percent: null, error: '', from: '', to: '', at: 0 },
     pick: { open: false, seq: 0, dir: '', cancelled: false, error: '' },
+    update: { state: 'idle', current: PKG_VERSION, latest: '', newer: false, publishedAt: '', matureAt: '', notes: [], error: '', checkedAt: 0, registry: '' },
   }
   let abort = new AbortController()
   let rt = null
@@ -167,6 +172,8 @@ export function createHelper(ctx, config = {}, deps = {}) {
   let mcp = null              // 挂上的剪映 MCP 工具
   let moving = null           // 正在搬数据
   let picking = null          // “选择文件夹”窗口开着
+  let checking = null         // 正在去 npm 查新版本
+  let updateTimer = null
 
   const setSetup = (patch) => { Object.assign(state.setup, patch, { at: Date.now() }) }
   const status = (s = {}) => {
@@ -222,6 +229,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
   })
 
   const boot = () => {
+    scheduleUpdateCheck()
     if (booting) return booting
     if (child || moving) return Promise.resolve()          // 软件已经在运行了 / 正在搬数据（搬完自己会启动）
     booting = (async () => {
@@ -403,6 +411,45 @@ export function createHelper(ctx, config = {}, deps = {}) {
     return { ok: true, data: r.dir ? { dir: r.dir, seq } : { dir: '', cancelled: true, seq } }
   }
 
+  // 去 npm 查一下有没有新版本（只读；真正的更新由设置页交给 DeepSeek 的插件管理去做）
+  const checkUpdate = () => {
+    if (checking) return checking
+    const u = state.update
+    Object.assign(u, { state: 'checking', error: '' })
+    checking = checkLatest(PKG_NAME, PKG_VERSION, { fetchFn: deps.fetch ?? globalThis.fetch, registries: deps.registries, signal: abort.signal })
+      .then((r) => {
+        if (r.ok) {
+          Object.assign(u, {
+            state: 'done', latest: r.latest, newer: r.newer, publishedAt: r.publishedAt, matureAt: r.matureAt,
+            notes: r.notes, registry: r.registry, error: r.deprecated ? `这个版本被标记为不建议使用：${r.deprecated}` : '',
+          })
+        } else {
+          Object.assign(u, { state: 'error', error: r.error, newer: false })
+        }
+        u.checkedAt = Date.now()
+        return { ...u, notes: [...u.notes] }
+      })
+      .catch((e) => {
+        Object.assign(u, { state: 'error', error: String(e?.message || e), checkedAt: Date.now() })
+        return { ...u, notes: [...u.notes] }
+      })
+      .finally(() => { checking = null })
+    return checking
+  }
+
+  const scheduleUpdateCheck = () => {
+    if (updateTimer || config.checkUpdates === false || disposed) return
+    const tick = (ms) => {
+      updateTimer = setTimeout(async () => {
+        if (disposed) return
+        await checkUpdate()
+        tick(CHECK_EVERY_MS)
+      }, ms)
+      updateTimer.unref?.()                    // 别因为这个让进程退不出去
+    }
+    tick(deps.updateDelayMs ?? CHECK_DELAY_MS)
+  }
+
   const openInExplorer = (arg) => {
     try {
       spawnFn('explorer.exe', [arg], { detached: true, stdio: 'ignore', windowsHide: false }).unref?.()
@@ -415,7 +462,9 @@ export function createHelper(ctx, config = {}, deps = {}) {
   // 设置页的仪表盘：每 3 秒来要一次
   const snapshot = async () => {
     const out = {
+      name: PKG_NAME,
       version: PKG_VERSION,
+      update: { ...state.update, notes: [...state.update.notes] },
       home: L.home,
       data: dataInfo(),
       move: { ...state.move },
@@ -446,6 +495,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
         return r.ok ? { ok: true, data: r } : r
       }
       if (action === 'move_data') return moveData(p)
+      if (action === 'check_update') return { ok: true, data: await checkUpdate() }
       if (moving) return { ok: false, error: '正在搬数据，等搬完再试' }
       if (action === 'retry_setup') {
         if (booting) return { ok: true, data: 'busy' }
@@ -499,6 +549,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
 
   const stop = async () => {
     disposed = true
+    clearTimeout(updateTimer)
     abort.abort()
     progress.close()
     await stopEngine()

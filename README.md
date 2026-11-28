@@ -11,20 +11,34 @@
 
 这一版做成了 **DeepSeek Harness 插件**：打开 DeepSeek Harness，她就跟着启动（控制面板 + 桌宠）；控制面板上点“开始刷抖音”，她先把私信和评论都回完，再开始刷视频。剪映“一句话出成片”同时以 **MCP 服务**提供给 DeepSeek 使用。
 
-### 安装（从 git 仓库直接装，不用运行任何 .bat）
+### 安装（不用运行任何 .bat）
 
-1. 打开 DeepSeek Harness → 设置 → 插件 → **添加第三方插件**，填仓库地址（任选一种写法）：
-   - `github:<用户名>/<仓库名>`（推荐：直接下载 GitHub 打包好的源码，电脑上不用装 git）
-   - `github:<用户名>/<仓库名>#v1.1.0`（固定装某个版本 / 分支）
-   - `git+https://github.com/<用户名>/<仓库名>.git`（Gitee 等其他平台也是这种写法，这种需要电脑上装了 git）
+1. 打开 DeepSeek Harness → 设置 → 插件 → **添加第三方插件**，填：
 
-   用命令行也一样：`dsh plugin --profile desktop add github:<用户名>/<仓库名>`（`desktop` 换成你用的 profile 名）。
-2. 装好后**重启 DeepSeek Harness**（插件自带的配置在启动时才读）。
+   ```
+   dsh-douyin-helper
+   ```
+
+   这是它在 npm 上的包名（**推荐**）：国内会走 npmmirror 镜像，几十秒就下好；以后有新版本可以在设置页里**一键更新**（见下面）。用命令行也一样：`dsh plugin --profile desktop add dsh-douyin-helper`（`desktop` 换成你用的 profile 名）。
+
+   也可以从 git 仓库装（`github:lliaozhijin/dsh-douyin-helper`，或 `git+https://github.com/lliaozhijin/dsh-douyin-helper.git`），但这种装法 DeepSeek 不能自动更新，每次都要删掉重新添加，下载也慢。已经用 git 地址装过的：在插件页删掉它，再用 `dsh-douyin-helper` 重新添加一次就换成 npm 装法了，她的数据不会丢。
+2. 装好后**重启 DeepSeek Harness**（插件自带的配置在启动时才读）。需要 DeepSeek Harness 0.2.2-rc.5 或更新的版本。
 3. 第一次启动会弹一个“准备运行环境”的小窗口（DeepSeek 的“设置 → AI也要刷抖音 → 运行环境”里也能看进度），自己做完这几件事（大约 5～15 分钟，只有这一次；期间可以照常用 DeepSeek）：
    - 找电脑上的 Python 3.12 / 3.11（64 位），找不到就用 DeepSeek Harness 桌面版自带的 Python 3.12；都没有才下载官方 Python 3.12.10 安装程序（先试 npmmirror，再试 python.org、华为云），**验过 Python 软件基金会的数字签名**才安装，只装给当前用户、不改 PATH、不影响电脑上别的 Python；下载不了再试 winget；
    - 给插件单独建一个 Python 环境（环境里没有 pip 会自动补上：先用 ensurepip，不行就从下载源拿 pip 安装包、校验 sha256 后装上），装依赖（依次试清华、PyPI 官方、阿里云的源；自动识别系统代理，代理不通再直连试一遍）；
    - 准备好后她就出来了（控制面板 + 桌宠）。以后每次打开 DeepSeek 都直接启动，不再弹窗口。
-4. 插件更新（重新添加 / 更新到新版本）后：程序文件自动换新；依赖有变化才补装，没变化不联网。
+4. 插件更新后：程序文件自动换新；依赖有变化才补装，没变化不联网。
+
+### 更新插件（一键更新）
+
+插件每 12 小时去 npm 看一次有没有新版本（同时问 npmmirror 和 npm 官方源，只读，不发送任何你的信息），有的话仪表盘上会提示“插件有新版本”。到 **设置 → AI也要刷抖音 → 运行环境 → 插件版本**：
+
+- 能看到新版本号、发布时间和这次更新了什么；点 **一键更新到 x.y.z** 就行。也可以随时点“检查更新”。
+- 更新走的是 DeepSeek 自己的插件管理（和插件页上的“更新”是同一套）：她先正常退出，DeepSeek 下载新版本换上去，再用新版本启动她；新版本装不上会自动装回原来的版本。她的数据（记忆、登录状态、草稿）不受影响。
+- 设置页可能会刷新一下；DeepSeek 没开热重载时会提示“重启 DeepSeek 后生效”。
+- 新版本刚发布时：DeepSeek 用的 pnpm 默认要等新发布的包满 24 小时才装（防供应链攻击），设置页会写可以更新的时间；国内镜像同步也可能晚几分钟。
+- 从 git 地址装的不能一键更新，设置页会告诉你怎么换成 npm 装法。
+- 不想让它自动检查：插件配置里加 `checkUpdates: false`（手动“检查更新”还能用）。
 
 ### 在 DeepSeek 的设置里看仪表盘、改开关
 
@@ -69,13 +83,26 @@
     python: C:\Python312\python.exe # 指定用哪个 Python 3.11 / 3.12
     pipIndex: https://pypi.tuna.tsinghua.edu.cn/simple   # 只用这一个源装依赖
     jianyingMcp: false               # 不在 DeepSeek 里挂剪映工具（软件自己剪视频不受影响）
+    checkUpdates: false              # 不自动去 npm 查新版本
 ```
 
 **卸载**：DeepSeek 的插件页里删掉它（或 `dsh plugin --profile desktop remove dsh-douyin-helper`），重启 DeepSeek。数据还留在 `%LOCALAPPDATA%\aiWannaTikTok-dsh\data`（或者你选的数据文件夹），确定不要了把整个 `aiWannaTikTok-dsh` 文件夹（和你选的数据文件夹）删掉；插件自己装的 Python 3.12 在“设置 → 应用”里能卸载。
 
 **出问题时**：准备环境失败，小窗口和“设置 → AI也要刷抖音 → 运行环境”里都会写原因，点“重试”就再准备一次（不用重启 DeepSeek）；详细记录在 `%LOCALAPPDATA%\aiWannaTikTok-dsh\data\logs\dsh-plugin.log`（只在出错时才有）。网络好了重启 DeepSeek 会接着装。剪映工具要用到 DeepSeek 自带的 `@deepseek-ai/dsh-mcp-client`；你的 profile 里没有的话 DeepSeek 里暂时看不到剪映工具（日志里会写），装上就有：`dsh plugin --profile desktop add @deepseek-ai/dsh-mcp-client`。
 
-**发布到自己的仓库**：把整个项目推到 GitHub（公开仓库别人才能直接装），给仓库加上 topic `dsh-plugin`，插件市场类的插件就能搜到它。DeepSeek 只装 `package.json` 里 `files` 列出的东西（插件入口、`app/`、`web/`、`assets/`、依赖清单），测试、文档图片、`桌宠动作` 的原视频都不会装进去。
+**发布到 npm（给作者）**：DeepSeek 只装 `package.json` 里 `files` 列出的东西（插件入口、`app/`、`web/`、`assets/`、依赖清单，压缩后约 20 MB），测试、文档图片、`桌宠动作` 的原视频、`tools/` 都不会发布。
+
+1. 第一次：到 [npmjs.com](https://www.npmjs.com/) 注册账号（建议开两步验证），在项目文件夹里运行 `npm login`。如果提示要“两步验证码”，`npm publish` 时加 `--otp=123456`。
+2. 每次发布前：
+   - 改版本号：`npm version patch`（修 bug，1.4.0 → 1.4.1）或 `npm version minor`（加功能，1.4.0 → 1.5.0）；它会改 `package.json`，还会顺手做一个 git 提交和标签，不想要就加 `--no-git-tag-version`。
+   - 把 `package.json` 里的 `aiwReleaseNotes` 改成这次更新了什么（几句话，用户点“一键更新”前能看到），README 的“更新记录”里也写一段。
+   - 可以先检查一遍：`npm run release:check`（检查包名和 `cordis.patch.yml` 对得上、没有安装脚本、该带的文件都在、不该发的（`__pycache__`、数据库、`data/`……）没带上、Node 测试通过、这个版本号还没发布过）。Python 测试在“十、从源码构建 / 开发 → 运行测试”里，也建议跑一遍。
+3. 发布：`npm publish`。它会先自动再跑一遍上面的检查，有问题就停下，什么都不发。
+4. 发布完：国内的 npmmirror 一般几分钟内自动同步；着急可以打开 `https://npmmirror.com/package/dsh-douyin-helper` 点“同步”。用户那边最晚 12 小时内会看到“有新版本”，满 24 小时后能一键更新。
+
+万一 npm 说包名 `dsh-douyin-helper` 不能用（被占了或和别的包太像），可以改成带你用户名的 `@你的npm用户名/dsh-douyin-helper`：`package.json` 的 `name`、`cordis.patch.yml` 里那一行的 `name`、`lib/client.js` 开头的 `PKG_NAME` 和模块 id 要一起改（`npm run release:check` 会检查前两个）。
+
+**也推到 GitHub**：公开仓库给仓库加上 topic `dsh-plugin`，插件市场类的插件就能搜到它；别人也可以看源码、提问题。
 
 和独立版的区别：
 
@@ -87,7 +114,7 @@
 - **剪映出成片（MCP）**：剪视频和文案配音合成一件事，通过 MCP 服务 `jianying`（`app/mcp/jianying_server.py`）调用电脑上的剪映：导出文案 → 剪映朗读配音 → 去停顿、字幕对齐 → 画面 + 配音 + 字幕合成成片草稿并打开（说了导出就导出成视频）。在 DeepSeek 里也能直接用：工具 `mcp__jianying__jianying_make_video` / `jianying_status` / `jianying_cancel`。同一时间只做一件（跨进程的锁），同样的活半小时内不重做。
 - **日志**：只在出错时记（`%LOCALAPPDATA%\aiWannaTikTok-dsh\data\logs` 里的 `app.log`、`mcp-jianying.log`、`dsh-plugin.log`，出错前不会生成）；剪映的步骤截图也只在出错时才存。
 
-- 当前版本：插件版 1.3.0（独立版 v0.4.0）
+- 当前版本：插件版 1.4.0（独立版 v0.4.0）
 - 运行环境：Windows 10 / 11（64 位）
 - 作者：liaozhijin
 
@@ -109,6 +136,7 @@
 12. [更新记录](#十二更新记录)
 13. [开源组件与致谢](#十三开源组件与致谢)
 14. [免责声明](#十四免责声明)
+15. [许可证](#十五许可证)
 
 ---
 
@@ -956,6 +984,8 @@ aiWannaTikTok/
 ├─ tests/                      单元测试
 ├─ docs/images/                README 截图
 ├─ assets/app.ico              程序图标
+├─ LICENSE                     MIT 许可证（源代码和文档）
+├─ LICENSE-ASSETS.md           桌宠形象不适用 MIT：版权归作者，保留所有权利
 ├─ package.json                DeepSeek Harness 插件清单（dsh.bundle：装插件时读 cordis.patch.yml；files：只装运行要用的文件）
 ├─ cordis.patch.yml            插件的 bundle 补丁（往 DeepSeek 里插入 dsh-douyin-helper 这一行）
 ├─ index.mjs                   插件入口：准备运行环境、启动 / 退出软件、挂剪映 MCP 工具、设置页的后台
@@ -963,6 +993,8 @@ aiWannaTikTok/
 ├─ plugin/panel.mjs            设置页的宿主半边：douyinHelper/snapshot、douyinHelper/invoke 两个远程方法
 ├─ plugin/runtime.mjs          第一次运行时找 / 装 Python、建环境、装依赖、复制程序文件
 ├─ plugin/datadir.mjs          数据存放位置：读 data-location.json、检查新位置、复制 / 核对 / 删旧的
+├─ plugin/update.mjs           检查 npm 上的新版本（一键更新本身交给 DeepSeek 的插件管理）
+├─ tools/release/check.mjs     发布到 npm 前的检查（npm publish 会自动先跑）
 ├─ plugin/progress.mjs / progress.ps1  准备环境时的小进度窗口
 ├─ tests/node/                 插件外壳和设置页的测试（node --test，不用真的 DeepSeek 和 Python）
 ├─ tools/pet_sprites/          把“桌宠动作”的绿幕视频做成透明精灵图（开发时用，需要 ffmpeg、SciPy）
@@ -978,6 +1010,15 @@ aiWannaTikTok/
 ```
 
 ## 十二、更新记录
+
+### 插件版 dsh-douyin-helper 1.4（2026-11-28）
+
+- 发布到 npm 了：DeepSeek 的“添加第三方插件”里直接填 `dsh-douyin-helper`，国内走 npmmirror 镜像，下载比从 GitHub 拉快得多。
+- 一键更新：设置 → AI也要刷抖音 → 运行环境 → 插件版本，有新版本时点“一键更新到 x.y.z”。更新交给 DeepSeek 自己的插件管理去做（先停下她、换上新版本、再启动），装不上会自动装回原版本；数据不受影响。
+- 每 12 小时自动检查一次新版本（同时问 npmmirror 和 npm 官方源），仪表盘上会提示；插件配置 `checkUpdates: false` 可以关掉。
+- `package.json` 声明了需要的 DeepSeek 版本（`engines.dsh`），太旧的 DeepSeek 装的时候会直接说明，不会装上了用不了。
+- 加了发布前检查 `npm run release:check`（`npm publish` 会自动先跑）。
+- 加了许可证：源代码和文档用 MIT（`LICENSE`）；桌宠角色形象不适用 MIT，版权归作者、保留所有权利（`LICENSE-ASSETS.md`）。
 
 ### 插件版 dsh-douyin-helper 1.3（2026-11-28）
 
@@ -1268,7 +1309,7 @@ aiWannaTikTok/
 ### 补充说明
 
 - 上面的库还会自动装上它们自己的依赖（例如 pywebview 在 Windows 上用 pythonnet、bottle，Playwright 用 greenlet、pyee），都是 MIT / BSD 一类宽松许可证；需要完整清单时可以在开发环境里运行 `pip-licenses` 导出。
-- 不属于开源项目的部分：Microsoft Edge 浏览器和 WebView2 运行时由微软提供（底层 Chromium 是开源的）；默认桌宠形象和桌宠动作来自作者的“雨雨桌宠”项目；SQLite 随 Python 自带，属于公共领域。
+- 不属于开源项目的部分：Microsoft Edge 浏览器和 WebView2 运行时由微软提供（底层 Chromium 是开源的）；默认桌宠形象和桌宠动作来自作者的“雨雨桌宠”项目，版权归作者所有，不适用 MIT（见 `LICENSE-ASSETS.md`）；SQLite 随 Python 自带，属于公共领域。
 
 ## 十四、免责声明
 
@@ -1279,7 +1320,13 @@ aiWannaTikTok/
 - 发布的作品会声明“内容由AI生成”，请不要关掉或绕过这个声明。@ 好友前请确认朋友不介意。
 - 你上传的桌宠形象请使用你有权使用的图片（自己画的、自己拍的、获得授权的）。
 - 界面和作品卡片的字体“站酷快乐体”（ZCOOL KuaiLe）由站酷提供，遵循 SIL Open Font License（`web/assets/fonts/OFL.txt`）。
-- 桌宠的动作和舞蹈来自作者的另一个项目“雨雨桌宠”；默认形象“粉裙子小女孩”由作者提供。抠图模型来自 [skytnt/anime-seg](https://huggingface.co/skytnt/anime-seg)（Apache-2.0），用到时才下载，不随软件分发。
+- 桌宠的动作和舞蹈来自作者的另一个项目“雨雨桌宠”；默认形象“粉裙子小女孩”由作者提供，版权归作者所有，不在 MIT 许可范围内（见 `LICENSE-ASSETS.md`）。抠图模型来自 [skytnt/anime-seg](https://huggingface.co/skytnt/anime-seg)（Apache-2.0），用到时才下载，不随软件分发。
 - 读取私信分享卡片里的视频 id、私信对象的主页 id（从网页自己的数据里读）的思路参考了 [LockyBee/dsh-douyin-agent](https://github.com/LockyBee/dsh-douyin-agent)（MIT）。
+
+## 十五、许可证
+
+- **源代码和文档**：[MIT 许可证](LICENSE)。可以自由使用、修改、转发、商用，保留版权声明就行。
+- **桌宠角色形象**（粉裙子小女孩和她的 Q 版头像：`app/pet/sprites/` 的精灵图、`web/assets/mascot.*`、`assets/app.ico`、`桌宠动作/` 的视频、截图里的她）：**不适用 MIT**，版权归作者 liaozhijin 所有，保留所有权利。可以随本软件原样使用和转发，但不能单独拿出来用、放进别的项目、修改或仿制这个角色；基于本项目改出来的版本请换成你自己的形象。详见 [`LICENSE-ASSETS.md`](LICENSE-ASSETS.md)。
+- **第三方组件**：按各自的许可证，见上面的“开源组件与致谢”（例如字体站酷快乐体是 SIL OFL 1.1）。
 
 如果觉得有用，欢迎 Star；有问题和建议欢迎在 Issues 里反馈。

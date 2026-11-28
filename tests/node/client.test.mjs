@@ -100,11 +100,11 @@ const button = (tree, label) => {
   return b
 }
 
-function loadBundle(mini) {
+function loadBundle(mini, extraWindow = {}) {
   let captured = null
   const appended = []
   const sandbox = {
-    window: { __ModuleLoader__: { load: (x) => { captured = x } } },
+    window: { __ModuleLoader__: { load: (x) => { captured = x } }, ...extraWindow },
     document: { querySelector: () => (appended.length ? appended[0] : null), createElement: () => ({ dataset: {} }), head: { appendChild: (t) => appended.push(t) } },
     setTimeout, clearTimeout, AbortController, console, Date, Math, Number, String, Object, Array, JSON, Promise, Symbol, Error,
   }
@@ -398,5 +398,147 @@ test('数据文件夹找不到了：仪表盘的错误卡片上能直接去换�
   const mv = invoked.find((a) => a.action === 'move_data')
   assert.equal(mv.payload.mode, 'switch')
   assert.equal(mv.payload.deleteOld, false)
+  mini.unmount()
+})
+
+
+// ---------- 插件版本和一键更新 ----------
+
+const NEWER = { state: 'done', newer: true, latest: '1.4.0', current: '1.3.0', notes: ['设置页可以一键更新了'], publishedAt: '2026-11-01T00:00:00.000Z', matureAt: '', checkedAt: 1, error: '' }
+const LISTED = {
+  status: 'listed', installed: '1.3.0', registry: 'https://registry.npmmirror.com/', omitted: 0, attempts: [],
+  versions: [
+    { version: '1.5.0-rc.1', prerelease: true, bundle: true, tags: ['next'] },
+    { version: '1.4.0', prerelease: false, bundle: true, tags: ['latest'] },
+  ],
+}
+
+function memoryStorage() {
+  const m = new Map()
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), m }
+}
+
+async function openSection(snap, handler, storage) {
+  const mini = miniReact()
+  const { exp } = loadBundle(mini, storage ? { localStorage: storage } : {})
+  const invoked = []
+  const { ctx, regs } = fakeCtx(async (endpoint, args) => {
+    if (endpoint === 'douyinHelper/snapshot') return { ok: true, value: snap }
+    invoked.push({ endpoint, args })
+    return handler(endpoint, args)
+  })
+  exp.apply(ctx)
+  const Section = regs.find((r) => r.opts.name === 'settings.section').Comp
+  const el = mini.React.createElement(Section, { close() {} })
+  return { mini, el, invoked, exp }
+}
+
+test('有新版本：仪表盘提示“去更新”；一键更新交给 DeepSeek 的插件管理，跳过预发布版，带上镜像和请求号', async () => {
+  const snap = { ...READY, name: 'dsh-douyin-helper', version: '1.3.0', update: NEWER }
+  const storage = memoryStorage()
+  const { mini, el, invoked } = await openSection(snap, (endpoint, args) => {
+    if (endpoint === 'pluginManager/listBundles') return { ok: true, value: [{ name: 'other' }, { name: 'dsh-douyin-helper', update: 'registry', version: '1.3.0' }] }
+    if (endpoint === 'pluginManager/listVersions') return { ok: true, value: LISTED }
+    if (endpoint === 'pluginManager/updateBundle') {
+      assert.equal(JSON.parse(storage.getItem('aiw.dsh-douyin-helper.updated')).to, '1.4.0', '更新前记下要更新到哪个版本')
+      return { ok: true, value: { from: '1.3.0', to: '1.4.0', step: 'install', result: { changed: true, application: 'applied', stage: 'install', target: 'dsh-douyin-helper' } } }
+    }
+    return { ok: true, value: { ok: true, data: true } }
+  }, storage)
+  let tree = await mini.render(el)
+  assert.ok(textOf(tree).includes('插件有新版本 1.4.0（现在是 1.3.0）'))
+  button(tree, '去更新').props.onClick()
+  tree = await mini.render(el)
+  let text = textOf(tree)
+  for (const s of ['插件版本 1.3.0', '有新版本 1.4.0', '设置页可以一键更新了']) assert.ok(text.includes(s), s)
+  button(tree, '一键更新到 1.4.0').props.onClick()
+  tree = await mini.render(el)
+  text = textOf(tree)
+  assert.ok(text.includes('更新好了：现在是 1.4.0'), text.slice(0, 400))
+  const lv = invoked.find((c) => c.endpoint === 'pluginManager/listVersions')
+  assert.equal(JSON.stringify(lv.args), JSON.stringify({ name: 'dsh-douyin-helper', options: {} }))
+  const ub = invoked.find((c) => c.endpoint === 'pluginManager/updateBundle')
+  assert.equal(ub.args.name, 'dsh-douyin-helper')
+  assert.equal(ub.args.version, '1.4.0', '不装预发布版')
+  assert.equal(ub.args.options.registry, 'https://registry.npmmirror.com/')
+  assert.match(ub.args.options.requestId, /^aiw-update-/)
+  mini.unmount()
+
+  // 新版本的设置页打开时：记号对上了，说一声“已经更新到 1.4.0 了”，然后把记号删掉
+  const after = { ...READY, name: 'dsh-douyin-helper', version: '1.4.0', update: { ...NEWER, newer: false, latest: '1.4.0' } }
+  const again = await openSection(after, () => ({ ok: true, value: [] }), storage)
+  let t2 = await again.mini.render(again.el)
+  button(t2, '运行环境').props.onClick()
+  t2 = await again.mini.render(again.el)
+  assert.ok(textOf(t2).includes('已经更新到 1.4.0 了'))
+  assert.equal(storage.getItem('aiw.dsh-douyin-helper.updated'), null)
+  again.mini.unmount()
+})
+
+test('从 git 装的：不给一键更新按钮，告诉她怎么换成 npm 装法', async () => {
+  const snap = { ...READY, name: 'dsh-douyin-helper', version: '1.3.0', update: NEWER }
+  const { mini, el } = await openSection(snap, (endpoint) => {
+    if (endpoint === 'pluginManager/listBundles') return { ok: true, value: [{ name: 'dsh-douyin-helper', version: '1.3.0', source: 'github:lliaozhijin/dsh-douyin-helper' }] }
+    return { ok: true, value: { ok: true, data: true } }
+  })
+  let tree = await mini.render(el)
+  button(tree, '运行环境').props.onClick()
+  tree = await mini.render(el)
+  const text = textOf(tree)
+  assert.equal(findAll(tree, (n) => n.tag === 'button' && /一键更新/.test(textOf(n.children))).length, 0)
+  assert.ok(text.includes('github:lliaozhijin/dsh-douyin-helper'))
+  assert.ok(text.includes('用 npm 包名 dsh-douyin-helper 重新添加'))
+  mini.unmount()
+})
+
+test('更新时连接断了（插件正在被替换）：问 DeepSeek 这次安装的结果；没有 HMR 时提示重启', async () => {
+  const snap = { ...READY, name: 'dsh-douyin-helper', version: '1.3.0', update: NEWER }
+  const { mini, el, invoked } = await openSection(snap, (endpoint) => {
+    if (endpoint === 'pluginManager/listBundles') return { ok: true, value: [{ name: 'dsh-douyin-helper', update: 'registry', version: '1.3.0' }] }
+    if (endpoint === 'pluginManager/listVersions') return { ok: true, value: LISTED }
+    if (endpoint === 'pluginManager/updateBundle') throw new Error('socket closed')
+    if (endpoint === 'pluginManager/waitForInstall') return { ok: true, value: { changed: true, application: 'restart-required', stage: 'install', target: 'dsh-douyin-helper' } }
+    return { ok: true, value: { ok: true, data: true } }
+  })
+  let tree = await mini.render(el)
+  button(tree, '运行环境').props.onClick()
+  tree = await mini.render(el)
+  button(tree, '一键更新到 1.4.0').props.onClick()
+  tree = await mini.render(el)
+  assert.ok(textOf(tree).includes('新版本 1.4.0 已经装好，重启 DeepSeek 后生效'))
+  const w = invoked.find((c) => c.endpoint === 'pluginManager/waitForInstall')
+  assert.equal(w.args.requestId, invoked.find((c) => c.endpoint === 'pluginManager/updateBundle').args.options.requestId)
+  mini.unmount()
+})
+
+test('更新失败说人话：兼容性、网络、刚发布、装回原版本', () => {
+  const mini = miniReact()
+  const { exp } = loadBundle(mini)
+  const { failText } = exp.__test
+  assert.match(failText({ from: '1.3.0', to: '1.4.0', step: 'check', result: { application: 'failed', error: { code: 'incompatible-version' } } }), /先把 DeepSeek 更新.*什么都没动/)
+  assert.match(failText({ from: '1.3.0', to: '1.4.0', step: 'install', result: { application: 'failed', packageResult: { kind: 'network', logPath: 'C:\\l.log' } }, restore: { application: 'applied' } }),
+    /连不上 npm.*已经装回原来的版本 1\.3\.0.*C:\\l\.log/)
+  assert.match(failText({ step: 'install', result: { packageResult: { unmet: 'unexpected-package' } } }), /24 小时/)
+  assert.match(failText({ from: '1.3.0', step: 'install', result: { packageResult: { kind: 'unknown' } }, restore: { application: 'failed' } }), /原来的版本也没装回去/)
+})
+
+test('检查更新按钮：调 check_update；没有新版本就说已经是最新', async () => {
+  const snap = { ...READY, name: 'dsh-douyin-helper', version: '1.4.0', update: { state: 'idle', newer: false, notes: [] } }
+  const { mini, el, invoked } = await openSection(snap, (endpoint, args) => {
+    if (endpoint === 'douyinHelper/invoke' && args.action === 'check_update') {
+      snap.update = { state: 'done', newer: false, latest: '1.4.0', notes: [], checkedAt: Date.now() }
+      return { ok: true, value: { ok: true, data: snap.update } }
+    }
+    if (endpoint === 'pluginManager/listBundles') return { ok: true, value: [{ name: 'dsh-douyin-helper', update: 'registry', version: '1.4.0' }] }
+    return { ok: true, value: { ok: true, data: true } }
+  })
+  let tree = await mini.render(el)
+  button(tree, '运行环境').props.onClick()
+  tree = await mini.render(el)
+  assert.ok(textOf(tree).includes('还没检查过新版本'))
+  button(tree, '检查更新').props.onClick()
+  tree = await mini.render(el)
+  assert.ok(invoked.some((c) => c.args && c.args.action === 'check_update'))
+  assert.ok(textOf(tree).includes('已经是最新版本'))
   mini.unmount()
 })

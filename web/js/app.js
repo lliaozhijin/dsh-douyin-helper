@@ -1760,6 +1760,7 @@ function renderSettings() {
     <section class="card"><h2>${HEART}关于</h2>
       <p style="margin:0">${esc(S.st.app.name)}（${esc(S.st.app.name_en || "aiWannaTikTok")}）v${esc(S.st.app.version)} · 公开 AI 身份的抖音虚拟人，所有数据只保存在这台电脑上。</p>
       <p style="margin:0">作者：<b>liaozhijin</b></p>
+      <p style="margin:0">许可证：源代码和文档用 MIT；桌宠角色形象（小女孩和她的 Q 版头像）版权归作者所有、保留所有权利，不适用 MIT，不能单独拿去用或仿制（见 LICENSE-ASSETS.md）。</p>
       <h3 class="oss-title">用到的开源组件</h3>
       <p style="margin:0;color:var(--muted)">感谢这些开源项目的作者和贡献者。</p>
       <div class="table-wrap"><table class="oss-table"><thead><tr><th>名称</th><th>在软件里做什么</th><th>许可证</th></tr></thead><tbody>

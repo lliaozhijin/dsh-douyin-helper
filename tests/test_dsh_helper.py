@@ -818,6 +818,41 @@ class PluginShellTests(unittest.TestCase):
         self.assertIn("name: dsh-douyin-helper", patch)
         self.assertIn("id: dsh-douyin-helper", patch)
 
+    def test_package_ready_for_npm(self):
+        """能直接 npm publish：公开、声明需要的 DeepSeek 版本、带版本说明，发布前自动检查。"""
+        import json
+        pkg = json.loads((ROOT / "package.json").read_text("utf-8"))
+        self.assertNotIn("private", pkg)
+        self.assertEqual(pkg["publishConfig"]["access"], "public")
+        self.assertEqual(pkg["publishConfig"]["registry"], "https://registry.npmjs.org/")
+        self.assertTrue(pkg["engines"]["dsh"].startswith(">="))
+        self.assertIn("node tools/release/check.mjs", pkg["scripts"]["prepublishOnly"])
+        self.assertTrue((ROOT / "tools" / "release" / "check.mjs").exists())
+        self.assertNotIn("tools/", pkg["files"])                     # 发布工具和测试不发出去
+        self.assertTrue(pkg["aiwReleaseNotes"])
+        self.assertIn("github.com/lliaozhijin/dsh-douyin-helper", pkg["repository"]["url"])
+        # 代码 MIT；桌宠形象不适用 MIT（单独说明，并且随包一起发布）
+        self.assertEqual(pkg["license"], "MIT")
+        lic = (ROOT / "LICENSE").read_text("utf-8")
+        self.assertTrue(lic.startswith("MIT License"))
+        self.assertIn("liaozhijin", lic)
+        self.assertIn("LICENSE-ASSETS.md", pkg["files"])
+        assets = (ROOT / "LICENSE-ASSETS.md").read_text("utf-8")
+        for path in ("app/pet/sprites/", "web/assets/mascot.svg", "web/assets/mascot.png", "assets/app.ico"):
+            self.assertIn(path, assets)
+        self.assertIn("LICENSE-ASSETS.md", (ROOT / "app" / "pet" / "sprites" / "LICENSE.md").read_text("utf-8"))
+        readme = (ROOT / "README.md").read_text("utf-8")
+        major_minor = ".".join(pkg["version"].split(".")[:2])
+        self.assertIn(f"dsh-douyin-helper {major_minor}", readme)
+        self.assertIn(f"插件版 {pkg['version']}", readme)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("npm"), "没有 node / npm")
+    def test_release_check_passes(self):
+        r = subprocess.run(["node", "tools/release/check.mjs", "--no-test", "--offline"], cwd=ROOT,
+                           capture_output=True, text=True, timeout=180, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-1000:])
+        self.assertIn("可以发布了", r.stdout)
+
     def test_no_bat_installers_left(self):
         self.assertFalse((ROOT / "安装到DeepSeek.bat").exists())
         self.assertFalse((ROOT / "从DeepSeek卸载.bat").exists())

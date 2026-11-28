@@ -5,6 +5,7 @@
 #     config:
 #       home: D:\aiWannaTikTok-dsh      # 运行环境和数据放哪（默认 %LOCALAPPDATA%\aiWannaTikTok-dsh）
 #       jianyingMcp: false              # 不在 DeepSeek 里挂剪映工具
+#       checkUpdates: false             # 不自动去 npm 查新版本（设置页手动“检查更新”还能用）
 - insert:
     - id: dsh-douyin-helper
       name: dsh-douyin-helper
