@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+installer/Output/
+# build.bat downloads the official VC++ runtime installer here (bundled into the setup package)
+installer/redist/
+data/
+# 打包时下载的语音模型（体积大，不进仓库；build.bat 会自动下载）
+assets/models/
+node_modules/
+*.tgz
+.pytest_cache/
+.ruff_cache/

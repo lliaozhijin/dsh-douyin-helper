@@ -1,0 +1,317 @@
+// 插件外壳（index.mjs、plugin/*.mjs）的单元测试：node --test tests/node
+// 不真的下载、不真的装 Python：跑命令和下载都换成假的。
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import * as rt from '../../plugin/runtime.mjs'
+import { Progress } from '../../plugin/progress.mjs'
+import * as plugin from '../../index.mjs'
+
+const tmp = () => fs.mkdtempSync(join(tmpdir(), 'dshh-'))
+
+function fakeRoot(req = 'numpy>=1.26\n') {
+  const root = tmp()
+  fs.mkdirSync(join(root, 'app', '__pycache__'), { recursive: true })
+  fs.mkdirSync(join(root, 'web'), { recursive: true })
+  fs.mkdirSync(join(root, 'assets'), { recursive: true })
+  fs.writeFileSync(join(root, 'run.py'), 'print(1)\n')
+  fs.writeFileSync(join(root, 'requirements.txt'), req)
+  fs.writeFileSync(join(root, 'app', 'main.py'), 'x = 1\n')
+  fs.writeFileSync(join(root, 'app', 'old.pyc'), 'junk')
+  fs.writeFileSync(join(root, 'app', '__pycache__', 'main.cpython-312.pyc'), 'junk')
+  fs.writeFileSync(join(root, 'web', 'index.html'), '<html></html>')
+  fs.writeFileSync(join(root, 'assets', 'app.ico'), 'ico')
+  fs.writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '9.9.9' }))
+  return root
+}
+
+// 假的“跑命令”：记下每次调用；python 探测、建 venv、pip 都按真的样子回答
+function fakeRunner(L, { base, pipCode = 0 } = {}) {
+  const calls = []
+  const runFn = async (file, args = [], opts = {}) => {
+    calls.push({ file, args, opts })
+    if (file === 'powershell.exe') return { code: 1, out: '', err: '', tail: [] }
+    if (args.includes('-c')) {
+      const exe = file === 'py' ? base : file
+      if (!exe || !fs.existsSync(exe)) { const e = new Error('spawn ENOENT'); e.code = 'ENOENT'; throw e }
+      return { code: 0, out: `3 12 64\n${exe}\n`, err: '', tail: [] }
+    }
+    if (args[0] === '-m' && args[1] === 'venv') {
+      fs.mkdirSync(join(L.venv, 'Scripts'), { recursive: true })
+      fs.writeFileSync(L.python, '')
+      fs.writeFileSync(L.pythonw, '')
+      return { code: 0, out: '', err: '', tail: [] }
+    }
+    if (args[0] === '-m' && args[1] === 'pip') {
+      if (args.includes('-r')) {
+        opts.onLine?.('Collecting numpy>=1.26')
+        opts.onLine?.('  Downloading numpy-2.1.3-cp312-cp312-win_amd64.whl (12.6 MB)')
+        opts.onLine?.('Installing collected packages: numpy')
+        return { code: pipCode, out: '', err: '', tail: pipCode ? ['ERROR: network'] : [] }
+      }
+      return { code: 0, out: '', err: '', tail: [] }
+    }
+    const e = new Error(`spawn ${file} ENOENT`)
+    e.code = 'ENOENT'
+    throw e
+  }
+  return { calls, runFn }
+}
+
+test('默认把运行环境放在 LOCALAPPDATA 下；可以用 home 改', () => {
+  assert.equal(rt.homeDir({}, { LOCALAPPDATA: '/x/Local' }), join('/x/Local', 'aiWannaTikTok-dsh'))
+  assert.equal(rt.homeDir({ home: '/d/h' }, { LOCALAPPDATA: '/x' }), '/d/h')
+  const L = rt.layout('/h')
+  assert.equal(L.python, join('/h', 'venv', 'Scripts', 'python.exe'))
+  assert.equal(L.data, join('/h', 'data'))
+  assert.equal(L.log, join('/h', 'data', 'logs', 'dsh-plugin.log'))
+})
+
+test('只认 64 位的 Python 3.11 / 3.12，不要微软商店版', () => {
+  const p = rt.parseProbe('3 12 64\r\nC:\\Py312\\python.exe\r\n')
+  assert.deepEqual(p, { major: 3, minor: 12, bits: 64, exe: 'C:\\Py312\\python.exe' })
+  assert.ok(rt.goodPython(p))
+  assert.ok(rt.goodPython(rt.parseProbe('3 11 64\nC:\\a\\python.exe')))
+  assert.ok(!rt.goodPython(rt.parseProbe('3 13 64\nC:\\a\\python.exe')))
+  assert.ok(!rt.goodPython(rt.parseProbe('3 12 32\nC:\\a\\python.exe')))
+  assert.ok(!rt.goodPython(rt.parseProbe('3 12 64\nC:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe')))
+  assert.ok(!rt.goodPython(rt.parseProbe('Python was not found')))
+})
+
+test('代理地址统一成 http://（pip 不认 https:// 开头的）', () => {
+  assert.equal(rt.proxyFromSetting('127.0.0.1:7890'), 'http://127.0.0.1:7890')
+  assert.equal(rt.proxyFromSetting('https://127.0.0.1:7890/'), 'http://127.0.0.1:7890')
+  assert.equal(rt.proxyFromSetting('http=1.2.3.4:80;https=5.6.7.8:443'), 'http://5.6.7.8:443')
+  assert.equal(rt.proxyFromSetting('socks5://127.0.0.1:1080'), 'socks5://127.0.0.1:1080')
+  assert.equal(rt.proxyFromSetting(''), '')
+  assert.deepEqual(rt.pipAttempts(['a', 'b', 'c'], ''), [{ index: 'a', proxy: '' }, { index: 'b', proxy: '' }, { index: 'c', proxy: '' }])
+  const withProxy = rt.pipAttempts(['a', 'b', 'c'], 'http://p:1')
+  assert.equal(withProxy.length, 5)
+  assert.deepEqual(withProxy.slice(3), [{ index: 'a', proxy: '' }, { index: 'b', proxy: '' }])
+})
+
+test('读得懂 pip 的进度输出', () => {
+  assert.deepEqual(rt.pipStatus('Collecting yt-dlp[default]>=2025.11.12'), { kind: 'collect', name: 'yt-dlp' })
+  assert.deepEqual(rt.pipStatus('  Downloading https://pypi.tuna.tsinghua.edu.cn/packages/aa/onnxruntime-1.20.1-cp312-cp312-win_amd64.whl (11.3 MB)'),
+    { kind: 'download', name: 'onnxruntime', size: '11.3 MB' })
+  assert.deepEqual(rt.pipStatus('Installing collected packages: a, b'), { kind: 'install' })
+  assert.equal(rt.pipStatus('Requirement already satisfied: x'), null)
+})
+
+test('依赖清单的指纹不看注释、空行和换行符', () => {
+  assert.equal(rt.reqHash('# c\nnumpy>=1\r\n\r\nPillow\n'), rt.reqHash('numpy>=1\nPillow'))
+  assert.notEqual(rt.reqHash('numpy>=1'), rt.reqHash('numpy>=2'))
+})
+
+test('程序文件复制一份到 app\\<版本>；没变就不重复复制，变了换新的，旧的只留一份', async () => {
+  const root = fakeRoot()
+  const apps = join(tmp(), 'app')
+  const files = rt.listFiles(root).map((f) => f.rel.split(/[\\/]/).join('/'))
+  assert.deepEqual(files, ['app/main.py', 'web/index.html', 'assets/app.ico', 'run.py', 'requirements.txt'])
+  const a = await rt.deployApp(root, apps)
+  assert.ok(fs.existsSync(join(a, 'run.py')))
+  assert.ok(!fs.existsSync(join(a, 'app', '__pycache__')))
+  assert.equal(await rt.deployApp(root, apps), a)
+  fs.writeFileSync(join(root, 'app', 'main.py'), 'x = 22\n')
+  const b = await rt.deployApp(root, apps)
+  assert.notEqual(b, a)
+  fs.writeFileSync(join(root, 'app', 'main.py'), 'x = 333\n')
+  const c = await rt.deployApp(root, apps)
+  const removed = rt.cleanOldApps(apps, join(c).split(/[\\/]/).pop())
+  assert.equal(removed.length, 1)
+  assert.ok(fs.existsSync(c))
+  assert.equal(fs.readdirSync(apps).length, 2)
+  await assert.rejects(rt.deployApp(tmp(), apps), /run\.py/)
+})
+
+test('锁：上次没退干净留下的锁会被接管', async () => {
+  const f = join(tmp(), 'setup', 'setup.lock')
+  fs.mkdirSync(join(f, '..'), { recursive: true })
+  fs.writeFileSync(f, '999999999')
+  const release = await rt.takeLock(f)
+  assert.equal(fs.readFileSync(f, 'utf8'), String(process.pid))
+  release()
+  assert.ok(!fs.existsSync(f))
+})
+
+test('Python 安装程序必须是 Python 软件基金会签名的', () => {
+  assert.ok(rt.signatureOk('Valid|CN=Python Software Foundation, O=Python Software Foundation, L=Beaverton, S=Oregon, C=US'))
+  assert.ok(!rt.signatureOk('NotSigned|'))
+  assert.ok(!rt.signatureOk('Valid|CN=Someone Else'))
+})
+
+test('第一次：找到 Python → 建环境 → 装依赖；第二次什么命令都不跑；依赖变了只补装', async () => {
+  const root = fakeRoot()
+  const home = join(tmp(), 'home')
+  const L = rt.layout(home)
+  const base = join(tmp(), 'python.exe')
+  fs.writeFileSync(base, '')
+  const { calls, runFn } = fakeRunner(L, { base })
+  const seen = []
+  const r1 = await rt.ensureRuntime({ root, config: { home }, env: { LOCALAPPDATA: tmp() }, runFn, status: (s) => seen.push(s) })
+  assert.equal(r1.python, L.python)
+  assert.equal(r1.pythonw, L.pythonw)
+  assert.ok(fs.existsSync(join(r1.appDir, 'run.py')))
+  assert.ok(calls.some((c) => c.file === base && c.args.join(' ') === `-m venv ${L.venv}`))
+  const pip = calls.find((c) => c.args.includes('-r'))
+  assert.equal(pip.file, L.python)
+  assert.equal(pip.args[pip.args.indexOf('-r') + 1], join(r1.appDir, 'requirements.txt'))
+  assert.equal(pip.args[pip.args.indexOf('-i') + 1], rt.PIP_INDEXES[0])
+  assert.equal(pip.opts.env.PYTHONNOUSERSITE, '1')
+  assert.ok(seen[0].show, '要下载安装时弹出进度窗口')
+  assert.ok(seen.some((s) => /numpy/.test(s.text || '')))
+  const stamp = JSON.parse(fs.readFileSync(L.stamp, 'utf8'))
+  assert.equal(stamp.ok, true)
+  assert.ok(!fs.existsSync(L.lock), '用完把锁放掉')
+
+  calls.length = 0
+  seen.length = 0
+  const r2 = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn, status: (s) => seen.push(s) })
+  assert.equal(r2.appDir, r1.appDir)
+  assert.equal(calls.length, 0, '环境好了就不起任何进程')
+  assert.equal(seen.length, 0, '平常启动不弹窗口')
+
+  fs.writeFileSync(join(root, 'requirements.txt'), 'numpy>=1.26\nrequests\n')
+  const r3 = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn })
+  assert.notEqual(r3.appDir, r1.appDir)
+  assert.ok(!calls.some((c) => c.args[1] === 'venv'), '环境是好的就不重建')
+  assert.ok(calls.some((c) => c.args.includes('-r')))
+})
+
+test('依赖怎么都装不上：报清楚原因（带上 pip 最后几行），下次启动接着装', async () => {
+  const root = fakeRoot()
+  const home = join(tmp(), 'home')
+  const L = rt.layout(home)
+  const base = join(tmp(), 'python.exe')
+  fs.writeFileSync(base, '')
+  const { calls, runFn } = fakeRunner(L, { base, pipCode: 1 })
+  await assert.rejects(rt.ensureRuntime({ root, config: { home }, env: {}, runFn }), (e) => {
+    assert.match(e.message, /依赖没装上/)
+    assert.ok(e.tail.some((l) => /ERROR: network/.test(l)))
+    return true
+  })
+  assert.equal(calls.filter((c) => c.args.includes('-r')).length, rt.PIP_INDEXES.length)
+  assert.ok(!fs.existsSync(L.stamp))
+  assert.ok(!fs.existsSync(L.lock))
+})
+
+test('电脑上没有 Python：下载官方安装程序、验签名、只装给当前用户', async () => {
+  const home = join(tmp(), 'home')
+  const L = rt.layout(home)
+  const urls = []
+  const fetchFn = async (url) => {
+    urls.push(url)
+    if (url.includes('npmmirror')) throw new Error('ECONNRESET')
+    const data = Buffer.from('MZ fake installer')
+    return {
+      ok: true,
+      body: (async function* () { yield data.subarray(0, 5); yield data.subarray(5) })(),
+      headers: { get: (k) => (k === 'content-length' ? String(data.length) : null) },
+    }
+  }
+  const calls = []
+  const runFn = async (file, args = [], opts = {}) => {
+    calls.push({ file, args })
+    if (file === 'powershell.exe') {
+      if (opts.env?.AIW_VERIFY) return { code: 0, out: 'Valid|CN=Python Software Foundation', tail: [] }
+      return { code: 0, out: '', tail: [] }
+    }
+    if (file.endsWith('-amd64.exe')) {
+      assert.ok(args.includes('/quiet'))
+      assert.ok(args.includes('InstallAllUsers=0'))
+      assert.ok(args.includes(`TargetDir=${L.ownPythonDir}`))
+      fs.mkdirSync(L.ownPythonDir, { recursive: true })
+      fs.writeFileSync(L.ownPython, '')
+      return { code: 0, out: '', tail: [] }
+    }
+    if (args.includes('-c') && file === L.ownPython && fs.existsSync(file)) return { code: 0, out: `3 12 64\n${file}\n`, tail: [] }
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const got = await rt.installPython({ L, env: {}, runFn, fetchFn })
+  assert.equal(got, L.ownPython)
+  assert.equal(urls.length, 2, '第一个镜像连不上就换下一个')
+  assert.match(urls[1], /python\.org\/ftp\/python\/3\.12\.10\/python-3\.12\.10-amd64\.exe$/)
+  assert.ok(!fs.existsSync(join(L.setup, `python-${rt.PY_VERSION}-amd64.exe`)), '装完删掉安装程序')
+})
+
+test('签名不对的安装程序不运行', async () => {
+  const home = join(tmp(), 'home')
+  const L = rt.layout(home)
+  const fetchFn = async () => ({ ok: true, body: (async function* () { yield Buffer.from('x') })(), headers: { get: () => '1' } })
+  const ran = []
+  const runFn = async (file, args = [], opts = {}) => {
+    ran.push(file)
+    if (file === 'powershell.exe') return { code: 0, out: opts.env?.AIW_VERIFY ? 'HashMismatch|' : '', tail: [] }
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  await assert.rejects(rt.installPython({ L, env: {}, runFn, fetchFn }), /没能自动装上 Python/)
+  assert.ok(!ran.some((f) => f.endsWith('-amd64.exe')))
+})
+
+test('进度窗口：要下载时才弹出来一次，文字写进 status.json', () => {
+  const dir = tmp()
+  const spawned = []
+  const fake = { on() {}, kill() { this.killed = true } }
+  const p = new Progress(join(dir, 'status.json'), { spawnFn: (file, args) => { spawned.push({ file, args }); return fake } })
+  p.update({ text: '检查中' })
+  assert.equal(spawned.length, 0)
+  p.update({ show: true, text: '正在下载依赖', percent: 30 })
+  p.update({ show: true, text: '正在安装依赖' })
+  assert.equal(spawned.length, 1)
+  assert.equal(spawned[0].file, 'powershell.exe')
+  assert.ok(spawned[0].args.some((a) => a.endsWith('progress.ps1')))
+  const st = JSON.parse(fs.readFileSync(join(dir, 'status.json'), 'utf8'))
+  assert.equal(st.text, '正在安装依赖')
+  assert.equal(st.state, 'work')
+  p.done()
+  assert.equal(JSON.parse(fs.readFileSync(join(dir, 'status.json'), 'utf8')).state, 'done')
+})
+
+test('进度窗口脚本只用 ASCII（Windows PowerShell 5.1 按系统编码读脚本）', () => {
+  const buf = fs.readFileSync(new URL('../../plugin/progress.ps1', import.meta.url))
+  assert.ok(buf.every((b) => b < 128))
+})
+
+test('挂剪映 MCP：认得出各种导出方式；命令、数据目录、超时都对', () => {
+  const fn = () => {}
+  assert.equal(plugin.pickPlugin({ default: fn }), fn)
+  const obj = { apply() {}, name: 'x' }
+  assert.equal(plugin.pickPlugin({ default: obj }), obj)
+  assert.equal(plugin.pickPlugin(obj), obj)
+  assert.equal(plugin.pickPlugin({ foo: 1 }), null)
+  const L = rt.layout('/h')
+  const cfg = plugin.mcpConfig({ L, python: '/h/venv/Scripts/python.exe', appDir: '/h/app/abc' }, { PATH: '/bin', SECRET_TOKEN: 'no' })
+  assert.equal(cfg.serverName, 'jianying')
+  assert.equal(cfg.transport, 'stdio')
+  assert.deepEqual(cfg.args, ['-m', 'app.mcp.jianying_server'])
+  assert.equal(cfg.cwd, '/h/app/abc')
+  assert.equal(cfg.env.AIW_DATA_DIR, L.data)
+  assert.equal(cfg.env.PATH, '/bin')
+  assert.equal(cfg.env.SECRET_TOKEN, undefined)
+  assert.equal(cfg.toolCallTimeoutMs, 1800000)
+  assert.equal(cfg.failOnStartupError, false)
+  const cmd = plugin.engineCommand({ pythonw: '/h/venv/Scripts/pythonw.exe', appDir: '/h/app/abc' })
+  assert.deepEqual(cmd.args, [join('/h/app/abc', 'run.py'), '--dsh'])
+})
+
+test('数据目录、运行环境变量：去掉会干扰的 PYTHONPATH，指定数据目录', () => {
+  const L = rt.layout('/h')
+  const e = rt.engineEnv(L, { PYTHONPATH: '/bad', PYTHONHOME: '/bad', KEEP: '1' }, { AIW_DSH: '1' })
+  assert.equal(e.PYTHONPATH, undefined)
+  assert.equal(e.PYTHONHOME, undefined)
+  assert.equal(e.KEEP, '1')
+  assert.equal(e.AIW_DATA_DIR, L.data)
+  assert.equal(e.AIW_DSH, '1')
+})
+
+test('插件入口：名字对；不是 Windows 时什么都不做', () => {
+  assert.equal(plugin.name, 'dsh-douyin-helper')
+  if (process.platform !== 'win32') {
+    let effects = 0
+    plugin.apply({ effect: () => { effects += 1 } }, {})
+    assert.equal(effects, 0)
+  }
+})

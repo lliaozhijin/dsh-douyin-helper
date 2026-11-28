@@ -1,0 +1,227 @@
+{
+ "version": 1,
+ "fps": 12,
+ "canvas": [
+  400,
+  400
+ ],
+ "actions": {
+  "stand": {
+   "label": "站立",
+   "file": "stand.webp",
+   "frames": 62,
+   "cols": 8,
+   "cell": [
+    296,
+    342
+   ],
+   "offset": [
+    54,
+    39
+   ],
+   "loop": true,
+   "role": "idle",
+   "plan": {
+    "loop": [
+     0,
+     61
+    ]
+   }
+  },
+  "listen": {
+   "label": "听语音",
+   "file": "listen.webp",
+   "frames": 122,
+   "cols": 12,
+   "cell": [
+    300,
+    354
+   ],
+   "offset": [
+    36,
+    28
+   ],
+   "loop": false,
+   "role": "random",
+   "plan": {
+    "start": 46,
+    "end": 121,
+    "back": [
+     77,
+     50
+    ],
+    "fade_in": 3,
+    "fade_out": 3,
+    "xfade": 1
+   }
+  },
+  "pat": {
+   "label": "鼠标单击摸头",
+   "file": "pat.webp",
+   "frames": 62,
+   "cols": 8,
+   "cell": [
+    324,
+    349
+   ],
+   "offset": [
+    33,
+    34
+   ],
+   "loop": false,
+   "role": "click",
+   "plan": {
+    "start": 0,
+    "end": 61,
+    "back": [
+     25,
+     3
+    ],
+    "xfade": 2
+   }
+  },
+  "struggle": {
+   "label": "鼠标长按挣扎",
+   "file": "struggle.webp",
+   "frames": 62,
+   "cols": 8,
+   "cell": [
+    342,
+    364
+   ],
+   "offset": [
+    39,
+    17
+   ],
+   "loop": true,
+   "role": "drag",
+   "plan": {
+    "intro": [
+     0,
+     22
+    ],
+    "loop": [
+     23,
+     50
+    ],
+    "fade_out": 6
+   }
+  },
+  "balloon": {
+   "label": "吹气球",
+   "file": "balloon.webp",
+   "frames": 122,
+   "cols": 11,
+   "cell": [
+    400,
+    400
+   ],
+   "offset": [
+    0,
+    0
+   ],
+   "loop": false,
+   "role": "random",
+   "plan": {
+    "start": 0,
+    "end": 121,
+    "fade_in": 4,
+    "fade_out": 6
+   }
+  },
+  "cat": {
+   "label": "逗猫",
+   "file": "cat.webp",
+   "frames": 122,
+   "cols": 11,
+   "cell": [
+    351,
+    355
+   ],
+   "offset": [
+    49,
+    31
+   ],
+   "loop": false,
+   "role": "random",
+   "plan": {
+    "start": 0,
+    "end": 121,
+    "fade_out": 6
+   }
+  },
+  "sleep": {
+   "label": "呼呼大睡",
+   "file": "sleep.webp",
+   "frames": 122,
+   "cols": 10,
+   "cell": [
+    397,
+    352
+   ],
+   "offset": [
+    0,
+    39
+   ],
+   "loop": false,
+   "role": "random",
+   "plan": {
+    "start": 0,
+    "end": 121,
+    "fade_out": 8
+   }
+  },
+  "wave": {
+   "label": "挥手",
+   "file": "wave.webp",
+   "frames": 62,
+   "cols": 9,
+   "cell": [
+    271,
+    343
+   ],
+   "offset": [
+    67,
+    39
+   ],
+   "loop": false,
+   "role": "random",
+   "plan": {
+    "start": 0,
+    "end": 61,
+    "fade_out": 3
+   }
+  },
+  "computer": {
+   "label": "玩电脑",
+   "file": "computer.webp",
+   "frames": 62,
+   "cols": 8,
+   "cell": [
+    302,
+    346
+   ],
+   "offset": [
+    45,
+    37
+   ],
+   "loop": false,
+   "role": "random",
+   "plan": {
+    "start": 0,
+    "end": 61,
+    "back": [
+     27,
+     7
+    ],
+    "xfade": 1
+   }
+  }
+ },
+ "foot": [
+  200,
+  376
+ ],
+ "height": 333,
+ "source": "桌宠动作/*.mp4，tool/make_sprites.py 生成"
+}

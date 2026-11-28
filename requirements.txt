@@ -1,0 +1,18 @@
+pywebview>=5.1
+playwright>=1.45
+requests>=2.31
+Pillow>=10.0
+numpy>=1.26
+# 本机文字识别（剪映自动操作时认屏幕上的字）要用的推理库
+onnxruntime>=1.17
+# 听视频里的声音（Whisper 语音转文字，本机运行；base 模型约 145MB，build.bat 打包时下载好、打进安装包）
+faster-whisper>=1.0
+# 给作品配音时把“声音 + 文字卡片”合成视频（自带 ffmpeg 程序，不用另外安装）
+imageio-ffmpeg>=0.5
+# “其他功能”：下载无水印视频、导出视频文案（YouTube、B 站、TikTok 等上千个网站）；[default] 带上解 YouTube 签名要用的 yt-dlp-ejs
+yt-dlp[default]>=2025.11.12
+# 剪映草稿（剪视频、文案配音）：生成剪映草稿（剪映 5 及以上都能打开），读素材的长度、尺寸
+pyJianYingDraft>=0.3
+pymediainfo>=6.0
+# 文案配音时在剪映里自动点“文本朗读”：认屏幕上的字（本机文字识别，不上传截图）
+rapidocr_onnxruntime>=1.4
