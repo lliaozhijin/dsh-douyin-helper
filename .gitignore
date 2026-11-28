@@ -13,3 +13,4 @@ node_modules/
 *.tgz
 .pytest_cache/
 .ruff_cache/
+桌宠动作/
