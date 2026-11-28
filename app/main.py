@@ -241,8 +241,16 @@ def main() -> None:
     if pet_settings(db).get("enabled", True):
         pet.start()  # 桌宠在自己的线程里开一个透明窗口，和主界面是同一个程序
 
+    control = None
+    if DSH_MODE:
+        # DeepSeek 设置页（“设置 → AI也要刷抖音”）读仪表盘、改设置用的本机接口
+        from .control import start_from_env
+        control = start_from_env(api, DATA_DIR)
+
     def on_closing():
         log.info("窗口关闭，正在退出")
+        if control is not None:
+            control.stop()
         pet.stop()
         agent.request_shutdown()
         agent.join(timeout=25)  # 等它把浏览器正常关掉（这样登录状态才会存好）

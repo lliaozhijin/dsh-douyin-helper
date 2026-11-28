@@ -29,7 +29,7 @@ function fakeRoot(req = 'numpy>=1.26\n') {
 }
 
 // 假的“跑命令”：记下每次调用；python 探测、建 venv、pip 都按真的样子回答
-function fakeRunner(L, { base, pipCode = 0 } = {}) {
+function fakeRunner(L, { base, pipCode = 0, noPip = false } = {}) {
   const calls = []
   const runFn = async (file, args = [], opts = {}) => {
     calls.push({ file, args, opts })
@@ -46,6 +46,9 @@ function fakeRunner(L, { base, pipCode = 0 } = {}) {
       return { code: 0, out: '', err: '', tail: [] }
     }
     if (args[0] === '-m' && args[1] === 'pip') {
+      if (args.includes('--version')) {
+        return noPip ? { code: 1, out: '', err: 'No module named pip', tail: [] } : { code: 0, out: 'pip 25.0.1 from x (python 3.12)', err: '', tail: [] }
+      }
       if (args.includes('-r')) {
         opts.onLine?.('Collecting numpy>=1.26')
         opts.onLine?.('  Downloading numpy-2.1.3-cp312-cp312-win_amd64.whl (12.6 MB)')
@@ -314,4 +317,63 @@ test('插件入口：名字对；不是 Windows 时什么都不做', () => {
     plugin.apply({ effect: () => { effects += 1 } }, {})
     assert.equal(effects, 0)
   }
+})
+
+test('补 pip：从 simple 页面挑最新、没被撤回的 pip 安装包，带 sha256', () => {
+  const html = `<html><body>
+    <a href="../../packages/aa/pip-24.0-py3-none-any.whl#sha256=${'a'.repeat(64)}" data-requires-python="&gt;=3.7">pip-24.0-py3-none-any.whl</a>
+    <a href="../../packages/bb/pip-25.3-py3-none-any.whl#sha256=${'b'.repeat(64)}">pip-25.3-py3-none-any.whl</a>
+    <a href="../../packages/cc/pip-26.0-py3-none-any.whl#sha256=${'c'.repeat(64)}" data-yanked="bad">pip-26.0-py3-none-any.whl</a>
+    <a href="../../packages/dd/pip-25.3.tar.gz">pip-25.3.tar.gz</a>
+  </body></html>`
+  const p = rt.pickPipWheel(html, 'https://pypi.tuna.tsinghua.edu.cn/simple/pip/')
+  assert.equal(p.version, '25.3')
+  assert.equal(p.url, 'https://pypi.tuna.tsinghua.edu.cn/packages/bb/pip-25.3-py3-none-any.whl')
+  assert.equal(p.sha256, 'b'.repeat(64))
+  assert.equal(rt.pickPipWheel('<a href="x">nothing</a>', 'https://x/simple/pip/'), null)
+})
+
+test('环境里没有 pip：ensurepip 补不上就下载 pip 安装包（校验 sha256）装上', async () => {
+  const { createHash } = await import('node:crypto')
+  const home = join(tmp(), 'home')
+  const L = rt.layout(home)
+  fs.mkdirSync(L.setup, { recursive: true })
+  const wheel = Buffer.from('PK fake wheel')
+  const sha = createHash('sha256').update(wheel).digest('hex')
+  let pipInstalled = false
+  const ran = []
+  const runFn = async (file, args = []) => {
+    ran.push(args.join(' '))
+    if (args.includes('--version')) return pipInstalled ? { code: 0, out: 'pip 25.3 from x', err: '', tail: [] } : { code: 1, out: '', err: 'No module named pip', tail: [] }
+    if (args.includes('ensurepip')) return { code: 0, out: '', err: '', tail: [] }        // 说成功了，其实没装上
+    if (args[1] === 'install' && args.includes('--no-index')) { pipInstalled = true; return { code: 0, out: '', err: '', tail: [] } }
+    return { code: 1, out: '', err: '', tail: [] }
+  }
+  const fetchFn = async (url) => {
+    if (url.endsWith('/pip/')) {
+      return { ok: true, url, text: async () => `<a href="../../p/pip-25.3-py3-none-any.whl#sha256=${sha}">pip-25.3-py3-none-any.whl</a>` }
+    }
+    return { ok: true, body: (async function* () { yield wheel })(), headers: { get: (k) => (k === 'content-length' ? String(wheel.length) : null) } }
+  }
+  const how = await rt.ensurePip({ L, env: {}, runFn, fetchFn })
+  assert.equal(how, 'wheel')
+  assert.ok(ran.some((a) => a.includes('ensurepip')), '先试 ensurepip')
+  const install = ran.find((a) => a.includes('--no-index'))
+  assert.ok(install.includes(join(L.setup, 'pip-25.3-py3-none-any.whl', 'pip')), '用 pip 安装包自己来装自己')
+  assert.ok(!fs.existsSync(join(L.setup, 'pip-25.3-py3-none-any.whl')), '装完删掉安装包')
+
+  // 校验不对的安装包不装
+  pipInstalled = false
+  const badFetch = async (url) => (url.endsWith('/pip/')
+    ? { ok: true, url, text: async () => `<a href="../../p/pip-25.3-py3-none-any.whl#sha256=${'0'.repeat(64)}">pip-25.3-py3-none-any.whl</a>` }
+    : { ok: true, body: (async function* () { yield wheel })(), headers: { get: () => String(wheel.length) } })
+  ran.length = 0
+  await assert.rejects(rt.ensurePip({ L, env: {}, runFn, fetchFn: badFetch }), /没能给插件的 Python 环境装上 pip/)
+  assert.ok(!ran.some((a) => a.includes('--no-index')))
+})
+
+test('电脑上找不到 Python 时，用 DeepSeek Harness 桌面版自带的 Python', () => {
+  const list = rt.bundledPythons({}, 'D:\\deepseek harness\\DeepSeek Harness.exe'.replace(/\\/g, '/'))
+  assert.equal(list.length, 1)
+  assert.match(list[0].replace(/\\/g, '/'), /deepseek harness\/resources\/runtime\/primary-runtime\/dependencies\/python\/python\.exe$/)
 })

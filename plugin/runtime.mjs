@@ -207,9 +207,20 @@ export function pythonCandidates(L, config = {}, env = process.env) {
   return list
 }
 
-export async function findPython({ L, config = {}, env = process.env, runFn = run, signal } = {}) {
+// DeepSeek Harness 桌面版自带的 Python（完整的 3.12，带 venv 和 ensurepip）：电脑上没有别的 Python 时用它，不用再下载
+export function bundledPythons(env = process.env, execPath = process.execPath) {
+  const out = []
+  for (const exe of [env.DSH_DESKTOP_NODE_EXECUTABLE, execPath]) {
+    if (!exe) continue
+    out.push(join(dirname(String(exe)), 'resources', 'runtime', 'primary-runtime', 'dependencies', 'python', 'python.exe'))
+  }
+  return [...new Set(out)]
+}
+
+export async function findPython({ L, config = {}, env = process.env, runFn = run, signal, execPath = process.execPath } = {}) {
   const list = pythonCandidates(L, config, env)
   for (const p of await registryPythons({ runFn, env, signal })) list.push([p, []])
+  for (const p of bundledPythons(env, execPath)) list.push([p, []])
   list.push(['python', []])
   const seen = new Set()
   for (const [file, pre] of list) {
@@ -355,6 +366,95 @@ export async function ensureVenv({ L, base, env = process.env, runFn = run, sign
     throw err
   }
   return true
+}
+
+// ---------- pip ----------
+
+export async function hasPip(L, { runFn = run, env = process.env, signal } = {}) {
+  try {
+    const r = await runFn(L.python, ['-m', 'pip', '--version'], { env: probeEnv(env), signal, timeoutMs: 120000 })
+    return r.code === 0 && /\bpip \d/.test(`${r.out}${r.err}`)
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e
+    return false
+  }
+}
+
+function versionKey(v) {
+  return String(v).split('.').map((x) => Number.parseInt(x, 10) || 0)
+}
+
+function newer(a, b) {
+  const x = versionKey(a)
+  const y = versionKey(b)
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0)
+  }
+  return false
+}
+
+// 从 PyPI（或镜像）的 simple 页面里挑最新的 pip 安装包（.whl），带上页面给的 sha256
+export function pickPipWheel(html, pageUrl) {
+  let best = null
+  const re = /<a\b([^>]*)>\s*(pip-(\d+(?:\.\d+)*)-py3-none-any\.whl)\s*<\/a>/gi
+  let m
+  while ((m = re.exec(String(html || '')))) {
+    const attrs = m[1]
+    if (/data-yanked/i.test(attrs)) continue
+    const href = /href\s*=\s*"([^"]+)"/i.exec(attrs) || /href\s*=\s*'([^']+)'/i.exec(attrs)
+    if (!href) continue
+    const raw = href[1].replace(/&amp;/g, '&')
+    const url = new URL(raw, pageUrl)
+    const sha = /sha256=([0-9a-f]{64})/i.exec(url.hash)
+    url.hash = ''
+    const item = { name: m[2], version: m[3], url: url.toString(), sha256: sha ? sha[1].toLowerCase() : '' }
+    if (!best || newer(item.version, best.version)) best = item
+  }
+  return best
+}
+
+function sha256File(file) {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+}
+
+// 环境里没有 pip（有的 Python 建出来的环境会这样）：先用 Python 自带的 ensurepip 补；不行就从下载源拿 pip 的安装包装上
+export async function ensurePip({ L, config = {}, env = process.env, runFn = run, fetchFn = globalThis.fetch, signal, status = () => {} } = {}) {
+  if (await hasPip(L, { runFn, env, signal })) return 'ok'
+  status({ text: '这个 Python 环境里没有 pip，正在补上…', percent: null })
+  try {
+    await runFn(L.python, ['-m', 'ensurepip', '--upgrade', '--default-pip'], { env: probeEnv(env), signal, timeoutMs: 10 * 60000 })
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e
+  }
+  if (await hasPip(L, { runFn, env, signal })) return 'ensurepip'
+  const problems = ['ensurepip 没装上 pip']
+  const indexes = config.pipIndex ? [String(config.pipIndex)] : PIP_INDEXES
+  for (const index of indexes) {
+    const page = `${index.replace(/\/+$/, '')}/pip/`
+    let file = ''
+    try {
+      const res = await fetchFn(page, { signal, redirect: 'follow' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const pick = pickPipWheel(await res.text(), res.url || page)
+      if (!pick) throw new Error('页面里没找到 pip 的安装包')
+      status({ text: `正在下载 pip ${pick.version}（${new URL(pick.url).host}）…`, percent: null })
+      file = join(L.setup, pick.name)
+      await download(pick.url, file, { signal, fetchFn })
+      if (pick.sha256 && sha256File(file) !== pick.sha256) throw new Error('下载的 pip 安装包校验不对')
+      const r = await runFn(L.python, [join(file, 'pip'), 'install', '--no-index', '--no-warn-script-location', file],
+        { env: probeEnv(env), signal, timeoutMs: 10 * 60000 })
+      if (r.code !== 0) problems.push(...(r.tail || []).slice(-10))
+    } catch (e) {
+      if (e?.name === 'AbortError') throw e
+      problems.push(`${new URL(page).host}：${e.message}`)
+    } finally {
+      if (file) fs.rmSync(file, { force: true })
+    }
+    if (await hasPip(L, { runFn, env, signal })) return 'wheel'
+  }
+  const err = new Error('没能给插件的 Python 环境装上 pip。检查网络后重启 DeepSeek Harness 会再试')
+  err.tail = problems
+  throw err
 }
 
 export function proxyFromSetting(v) {
@@ -582,6 +682,7 @@ export async function ensureRuntime({ root, config = {}, env = process.env, sign
         const base = (await findPython({ L, config, env, runFn, signal })) || (await installPython({ L, config, env, runFn, fetchFn, signal, status }))
         fresh = await ensureVenv({ L, base, env, runFn, signal, status })
       }
+      await ensurePip({ L, config, env, runFn, fetchFn, signal, status })
       await pipInstall({ L, appDir, config, env, runFn, signal, status, fresh })
       writeJson(L.stamp, { ok: true, req: want, python: L.python, at: new Date().toISOString() })
     }

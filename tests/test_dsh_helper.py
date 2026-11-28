@@ -612,9 +612,28 @@ class PluginShellTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "没有 node")
     def test_plugin_unit_tests(self):
-        r = subprocess.run(["node", "--test", str(ROOT / "tests" / "node" / "plugin.test.mjs")],
-                           cwd=ROOT, capture_output=True, text=True, timeout=180, encoding="utf-8")
+        files = sorted(str(f) for f in (ROOT / "tests" / "node").glob("*.test.mjs"))
+        self.assertGreaterEqual(len(files), 3)
+        r = subprocess.run(["node", "--test", "--test-timeout=30000", *files],
+                           cwd=ROOT, capture_output=True, text=True, timeout=300, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stdout[-4000:] + r.stderr[-2000:])
+
+    def test_settings_page_declared(self):
+        import json
+        pkg = json.loads((ROOT / "package.json").read_text("utf-8"))
+        self.assertEqual(pkg["exports"]["./client"], "./lib/client.js")
+        self.assertEqual(pkg["dsh"]["client"]["platform"], "web")
+        self.assertIn("lib/", pkg["files"])
+        src = (ROOT / "lib" / "client.js").read_text("utf-8")
+        # DeepSeek 模块加载器要的格式：只登记工厂，id 就是包名
+        self.assertTrue(src.startswith("window.__ModuleLoader__.load({id:`dsh-douyin-helper`,factory:require=>{"))
+        self.assertTrue(src.rstrip().endswith("return module.exports}});"))
+        # 设置页和软件本机接口能做的事要一致
+        from app import control
+        js = (ROOT / "plugin" / "panel.mjs").read_text("utf-8")
+        block = js[js.index("export const ENGINE_ACTIONS"):js.index("])", js.index("export const ENGINE_ACTIONS"))]
+        import re
+        self.assertEqual(set(re.findall(r"'([a-z_]+)'", block)), set(control.ALLOWED))
 
     def test_data_dir_from_plugin(self):
         d = Path(tempfile.mkdtemp()) / "数据"
@@ -626,6 +645,63 @@ class PluginShellTests(unittest.TestCase):
         self.assertEqual(Path(lines[0]), d)
         self.assertEqual(Path(lines[1]), d / "app.db")
         self.assertTrue(d.is_dir())
+
+    def test_control_server(self):
+        import json
+        import urllib.request
+        from app.control import ControlServer
+
+        class FakeApi:
+            def __init__(self):
+                self.pages = []
+
+            def get_state(self, page=1):
+                return {"ok": True, "data": {"page": page}}
+
+            def save_rules(self, rules):
+                return {"ok": True, "data": rules}
+
+            def request_page(self, page):
+                self.pages.append(page)
+
+            def douyin_logout(self):            # 不在名单里
+                raise AssertionError("不该被调用")
+
+        d = Path(tempfile.mkdtemp())
+        api = FakeApi()
+        srv = ControlServer(api, d, "t" * 32)
+        port = srv.start()
+        try:
+            info = json.loads((d / "control.json").read_text("utf-8"))
+            self.assertEqual(info["port"], port)
+
+            def post(body, token="t" * 32):
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/call", data=json.dumps(body).encode("utf-8"),
+                                             headers={"Content-Type": "application/json", "X-AIW-Token": token}, method="POST")
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        return r.status, json.loads(r.read().decode("utf-8"))
+                except urllib.error.HTTPError as e:
+                    return e.code, json.loads(e.read().decode("utf-8"))
+
+            self.assertEqual(post({"method": "get_state", "args": [2]}), (200, {"ok": True, "data": {"page": 2}}))
+            self.assertEqual(post({"method": "save_rules", "args": [{"skip_ads": False}]})[1]["data"], {"skip_ads": False})
+            code, body = post({"method": "douyin_logout", "args": []})
+            self.assertFalse(body["ok"])
+            code, body = post({"method": "get_state", "args": []}, token="wrong" * 8)
+            self.assertEqual(code, 403)
+            self.assertEqual(post({"method": "open_panel", "args": ["models"]})[1], {"ok": True, "data": True})
+            self.assertEqual(api.pages, ["models"])
+            code, body = post({"method": "get_state", "args": [1, 2, 3]})
+            self.assertFalse(body["ok"])
+        finally:
+            srv.stop()
+        self.assertFalse((d / "control.json").exists())
+
+    def test_control_server_needs_token(self):
+        from app import control
+        with mock.patch.dict(os.environ, {"AIW_CONTROL_TOKEN": ""}):
+            self.assertIsNone(control.start_from_env(object(), Path(tempfile.mkdtemp())))
 
     def test_mcp_server_uses_console_python(self):
         from app.mcp import client

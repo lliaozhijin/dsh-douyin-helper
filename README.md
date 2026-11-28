@@ -20,11 +20,26 @@
 
    用命令行也一样：`dsh plugin --profile desktop add github:<用户名>/<仓库名>`（`desktop` 换成你用的 profile 名）。
 2. 装好后**重启 DeepSeek Harness**（插件自带的配置在启动时才读）。
-3. 第一次启动会弹一个“准备运行环境”的小窗口，自己做完这几件事（大约 5～15 分钟，只有这一次；期间可以照常用 DeepSeek）：
-   - 找电脑上的 Python 3.12 / 3.11（64 位）；没有就下载官方 Python 3.12.10 安装程序（先试 npmmirror，再试 python.org、华为云），**验过 Python 软件基金会的数字签名**才安装，只装给当前用户、不改 PATH、不影响电脑上别的 Python；下载不了再试 winget；
-   - 给插件单独建一个 Python 环境，装依赖（依次试清华、PyPI 官方、阿里云的源；自动识别系统代理，代理不通再直连试一遍）；
+3. 第一次启动会弹一个“准备运行环境”的小窗口（DeepSeek 的“设置 → AI也要刷抖音 → 运行环境”里也能看进度），自己做完这几件事（大约 5～15 分钟，只有这一次；期间可以照常用 DeepSeek）：
+   - 找电脑上的 Python 3.12 / 3.11（64 位），找不到就用 DeepSeek Harness 桌面版自带的 Python 3.12；都没有才下载官方 Python 3.12.10 安装程序（先试 npmmirror，再试 python.org、华为云），**验过 Python 软件基金会的数字签名**才安装，只装给当前用户、不改 PATH、不影响电脑上别的 Python；下载不了再试 winget；
+   - 给插件单独建一个 Python 环境（环境里没有 pip 会自动补上：先用 ensurepip，不行就从下载源拿 pip 安装包、校验 sha256 后装上），装依赖（依次试清华、PyPI 官方、阿里云的源；自动识别系统代理，代理不通再直连试一遍）；
    - 准备好后她就出来了（控制面板 + 桌宠）。以后每次打开 DeepSeek 都直接启动，不再弹窗口。
 4. 插件更新（重新添加 / 更新到新版本）后：程序文件自动换新；依赖有变化才补装，没变化不联网。
+
+### 在 DeepSeek 的设置里看仪表盘、改开关
+
+装好、重启 DeepSeek Harness 后，点左下角头像打开**设置**，左边栏最下面多了一项 **“AI也要刷抖音”**（在“Agent 预设”下面），里面四个分页：
+
+| 分页 | 内容 |
+| --- | --- |
+| 仪表盘 | 她现在在做什么、心情和等级、今天看了几个视频 / 点了几个赞 / 回了几条私信 / 花了多少钱、等你处理的消息、最近的动态；按钮：开始刷抖音 / 暂停、登录抖音、现在看私信、显示 / 藏起她的浏览器、打开完整控制面板 |
+| 功能开关 | 刷视频的时间段和每天上限、跳过广告、收藏、给评论点赞回复、听视频声音、@ 好友、群聊、表情、敏感话题婉拒、主动找主人、命令先发确认清单、发作品、每天花费上限……改完点“保存” |
+| 桌宠 | 显示 / 隐藏、大小、说话、同步抖音上的事；点按钮让她摸头、吹气球、逗猫…… |
+| 运行环境 | 第一次准备环境的进度；出错时显示原因和“重试”；重新启动软件、打开日志 / 文件夹 |
+
+人设、模型和 API Key、主人和好友、关键词这些更细的设置还在**完整控制面板**里（仪表盘上有按钮直接打开，也可以双击桌宠）。
+
+设置页通过 DeepSeek 自己的远程调用通道和插件说话，插件再经只听本机（127.0.0.1）、每次启动换一次口令的接口问软件；设置页只能做上面这些事，碰不到别的文件。
 
 **东西放在哪**：全在 `%LOCALAPPDATA%\aiWannaTikTok-dsh`（插件本身在 DeepSeek 的 profile 里，只读着用）：
 
@@ -50,7 +65,7 @@
 
 **卸载**：DeepSeek 的插件页里删掉它（或 `dsh plugin --profile desktop remove dsh-douyin-helper`），重启 DeepSeek。数据还留在 `%LOCALAPPDATA%\aiWannaTikTok-dsh\data`，确定不要了把整个 `aiWannaTikTok-dsh` 文件夹删掉；插件自己装的 Python 3.12 在“设置 → 应用”里能卸载。
 
-**出问题时**：准备环境失败，小窗口里会写原因；详细记录在 `%LOCALAPPDATA%\aiWannaTikTok-dsh\data\logs\dsh-plugin.log`（只在出错时才有）。网络好了重启 DeepSeek 会接着装。剪映工具要用到 DeepSeek 自带的 `@deepseek-ai/dsh-mcp-client`；你的 profile 里没有的话 DeepSeek 里暂时看不到剪映工具（日志里会写），装上就有：`dsh plugin --profile desktop add @deepseek-ai/dsh-mcp-client`。
+**出问题时**：准备环境失败，小窗口和“设置 → AI也要刷抖音 → 运行环境”里都会写原因，点“重试”就再准备一次（不用重启 DeepSeek）；详细记录在 `%LOCALAPPDATA%\aiWannaTikTok-dsh\data\logs\dsh-plugin.log`（只在出错时才有）。网络好了重启 DeepSeek 会接着装。剪映工具要用到 DeepSeek 自带的 `@deepseek-ai/dsh-mcp-client`；你的 profile 里没有的话 DeepSeek 里暂时看不到剪映工具（日志里会写），装上就有：`dsh plugin --profile desktop add @deepseek-ai/dsh-mcp-client`。
 
 **发布到自己的仓库**：把整个项目推到 GitHub（公开仓库别人才能直接装），给仓库加上 topic `dsh-plugin`，插件市场类的插件就能搜到它。DeepSeek 只装 `package.json` 里 `files` 列出的东西（插件入口、`app/`、`web/`、`assets/`、依赖清单），测试、文档图片、`桌宠动作` 的原视频都不会装进去。
 
@@ -64,7 +79,7 @@
 - **剪映出成片（MCP）**：剪视频和文案配音合成一件事，通过 MCP 服务 `jianying`（`app/mcp/jianying_server.py`）调用电脑上的剪映：导出文案 → 剪映朗读配音 → 去停顿、字幕对齐 → 画面 + 配音 + 字幕合成成片草稿并打开（说了导出就导出成视频）。在 DeepSeek 里也能直接用：工具 `mcp__jianying__jianying_make_video` / `jianying_status` / `jianying_cancel`。同一时间只做一件（跨进程的锁），同样的活半小时内不重做。
 - **日志**：只在出错时记（`%LOCALAPPDATA%\aiWannaTikTok-dsh\data\logs` 里的 `app.log`、`mcp-jianying.log`、`dsh-plugin.log`，出错前不会生成）；剪映的步骤截图也只在出错时才存。
 
-- 当前版本：插件版 1.1.0（独立版 v0.4.0）
+- 当前版本：插件版 1.2.0（独立版 v0.4.0）
 - 运行环境：Windows 10 / 11（64 位）
 - 作者：liaozhijin
 
@@ -830,7 +845,7 @@ py -3.12 -m venv .venv
 
 ```bat
 .venv\Scripts\python.exe -X faulthandler -m unittest discover -s tests
-node --test tests\node\plugin.test.mjs
+node --test tests\node\plugin.test.mjs tests\node\panel.test.mjs tests\node\client.test.mjs
 ```
 
 第二行是插件外壳（准备运行环境、启动软件、挂剪映工具）的测试，不会真的下载或安装东西；第一行里也会顺带跑它（电脑上有 node 的话）。
@@ -862,6 +877,7 @@ aiWannaTikTok/
 │  ├─ main.py                  启动窗口、后台线程、防止重复打开
 │  ├─ api.py                   界面调用的接口
 │  ├─ media_server.py          作品预览用的本机小服务（图片 / 视频 / 配音）
+│  ├─ control.py               插件版：DeepSeek 设置页用的本机控制接口（只听 127.0.0.1，带口令，只能调用名单里的接口）
 │  ├─ db.py                    SQLite 数据层（含旧版本数据自动升级）
 │  ├─ crypto.py                API Key / 登录备份加密（DPAPI）
 │  ├─ winfocus.py              后台浏览器不抢焦点、需要你处理时提醒
@@ -934,10 +950,12 @@ aiWannaTikTok/
 ├─ assets/app.ico              程序图标
 ├─ package.json                DeepSeek Harness 插件清单（dsh.bundle：装插件时读 cordis.patch.yml；files：只装运行要用的文件）
 ├─ cordis.patch.yml            插件的 bundle 补丁（往 DeepSeek 里插入 dsh-douyin-helper 这一行）
-├─ index.mjs                   插件入口：准备运行环境、启动 / 退出软件、挂剪映 MCP 工具
+├─ index.mjs                   插件入口：准备运行环境、启动 / 退出软件、挂剪映 MCP 工具、设置页的后台
+├─ lib/client.js               DeepSeek 设置里“AI也要刷抖音”分页（浏览器半边，手写成 DeepSeek 模块加载器的格式）
+├─ plugin/panel.mjs            设置页的宿主半边：douyinHelper/snapshot、douyinHelper/invoke 两个远程方法
 ├─ plugin/runtime.mjs          第一次运行时找 / 装 Python、建环境、装依赖、复制程序文件
 ├─ plugin/progress.mjs / progress.ps1  准备环境时的小进度窗口
-├─ tests/node/                 插件外壳的测试（node --test）
+├─ tests/node/                 插件外壳和设置页的测试（node --test，不用真的 DeepSeek 和 Python）
 ├─ tools/pet_sprites/          把“桌宠动作”的绿幕视频做成透明精灵图（开发时用，需要 ffmpeg、SciPy）
 ├─ aiWannaTikTok.spec          PyInstaller 打包配置
 ├─ installer/aiWannaTikTok.iss Inno Setup 安装包脚本
@@ -951,6 +969,13 @@ aiWannaTikTok/
 ```
 
 ## 十二、更新记录
+
+### 插件版 dsh-douyin-helper 1.2（2026-11-28）
+
+- DeepSeek 的“设置”里加了“AI也要刷抖音”一页：仪表盘、功能开关、桌宠、运行环境（出错能直接重试）。
+- 修好第一次准备环境时“环境里没有 pip，依赖一个都装不上”的问题：缺 pip 会自动补上（ensurepip，不行就下载 pip 安装包并校验）。
+- 电脑上没有 Python 时先用 DeepSeek Harness 桌面版自带的 Python 3.12，不用再下载。
+- 软件新增只听本机、带口令的控制接口（`app/control.py`），只给设置页用。
 
 ### 插件版 dsh-douyin-helper 1.1（2026-11-28）
 
