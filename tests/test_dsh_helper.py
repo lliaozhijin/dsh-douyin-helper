@@ -58,16 +58,94 @@ class SpriteTests(unittest.TestCase):
         self.assertEqual(lim.getpixel((395, 200)), 0)
 
     def test_every_one_shot_action_ends_back_on_stand(self):
-        from app.pet.sprite import timeline
+        from app.pet.sprite import IDLE, timeline
         for aid in self.sp.ids("random") + ["pat"]:
-            seq = timeline(self.sp, aid)
+            seq, resume = timeline(self.sp, aid)
             last = seq[-1]
             p = self.sp.plan(aid)
-            if p.get("fade_out"):
-                self.assertEqual(last[0], "mix")
-                self.assertEqual(last[2], ("stand", 0))
+            self.assertFalse(any(it[0] == "mix" for it in seq), aid)    # 不再叠化
+            if p.get("exit") is None:
+                self.assertEqual(last[0], "pop", aid)                    # 姿势对不上：转场回站立第 0 帧
+                self.assertEqual(last[2], (IDLE, 0))
+                self.assertEqual(resume, 0)
             else:
-                self.assertEqual(last, (aid, p["back"][1]), aid)        # 倒放回到和站立一样的姿势
+                self.assertEqual(resume, p["exit"], aid)                 # 对得上：直接切回站立对应的那一帧
+                end = p["back"][1] if p.get("back") else p["end"]
+                self.assertEqual(last, (aid, end), aid)
+
+    def test_no_crossfade_settings_left(self):
+        for aid, e in self.sp.actions.items():
+            for k in ("fade_in", "fade_out", "xfade"):
+                self.assertNotIn(k, e.get("plan", {}), (aid, k))
+        # 几乎所有动作的第一帧都和站立的某几帧对得上，可以直接切进去
+        for aid in ("pat", "struggle", "cat", "sleep", "wave", "listen", "computer"):
+            self.assertTrue(self.sp.plan(aid)["enter"], aid)
+        # 摸头、听语音、玩电脑、挥手做完能直接切回站立，不用转场
+        for aid in ("pat", "listen", "computer", "wave"):
+            self.assertIsNotNone(self.sp.plan(aid)["exit"], aid)
+
+    def test_entering_from_a_matching_stand_frame_is_a_direct_cut(self):
+        from app.pet.sprite import IDLE, Player, timeline
+        enter = self.sp.plan("cat")["enter"]
+        seq, _ = timeline(self.sp, "cat", (IDLE, enter[0]))
+        self.assertEqual(seq[0], ("cat", 0))                             # 对得上：直接切
+        bad = next(i for i in range(62) if i not in enter)
+        seq, _ = timeline(self.sp, "cat", (IDLE, bad))
+        self.assertEqual(seq[0], ("pop", (IDLE, bad), ("cat", 0)))       # 对不上：先转场
+        # 随机动作不着急：等站立放到对得上的帧再开始（中间不出现转场）
+        pl = Player(self.sp)
+        pl.idle_i = bad
+        pl.play("cat", wait=True)
+        self.assertEqual(pl.cur, IDLE)
+        self.assertTrue(pl.busy)
+        shown = []
+        for _ in range(80):
+            d = pl.step(1 / 12)
+            shown.append(d)
+            if d[0] == "cat":
+                break
+        self.assertEqual(shown[-1], ("cat", 0))
+        self.assertTrue(all(x[0] == IDLE for x in shown[:-1]))
+        self.assertIn(shown[-2][1], enter)
+
+    def test_pop_transition_runs_on_time_not_frames(self):
+        from app.pet.sprite import IDLE, POP_SEC, POP_STEPS, Player
+        pl = Player(self.sp)
+        pl.idle_i = 30
+        pl.play("pat")                                                   # 被点了：不等，用转场
+        d = pl.current()
+        self.assertEqual(d[0], "pop")
+        qs = []
+        t = 0.0
+        while pl.current()[0] == "pop" and t < 2:
+            qs.append(pl.current()[3])
+            pl.step(1 / 60)
+            t += 1 / 60
+        self.assertAlmostEqual(t, POP_SEC, delta=0.04)                   # 按时间放完
+        self.assertGreaterEqual(len(set(qs)), POP_STEPS // 2)            # 每次刷新都往前走（顺）
+        self.assertEqual(pl.current(), ("pat", 0))
+        # 松手落地：从挣扎转场回站立
+        pl.stop()
+        pl.hold("struggle")
+        for _ in range(60):
+            pl.step(1 / 12)
+        pl.release()
+        self.assertEqual(pl.current()[0], "pop")
+        for _ in range(60):
+            pl.step(1 / 60)
+        self.assertEqual(pl.cur, IDLE)
+
+    def test_pop_frames_render_without_blending_two_poses(self):
+        import numpy as np
+        from app.pet.sprite import POP_SPLIT, POP_STEPS, Renderer
+        r = Renderer(self.sp, 0.5)
+        a, b = ("stand", 20), ("stand", 0)
+        raw = r.bytes(("pop", a, b, 0))
+        self.assertEqual(raw, r.bytes(a))                                # 一开始就是旧姿势本身
+        end = np.frombuffer(r.bytes(("pop", a, b, POP_STEPS)), np.uint8)
+        self.assertEqual(end.tobytes(), r.bytes(b))                      # 最后就是新姿势本身
+        mid = r.image(("pop", a, b, int(POP_SPLIT * POP_STEPS) - 1))
+        self.assertLess(mid.getbbox()[3] - mid.getbbox()[1], r.image(a).getbbox()[3] - r.image(a).getbbox()[1])  # 压扁了
 
     def test_player_idle_loop_click_and_drag(self):
         from app.pet.sprite import Player
@@ -81,7 +159,7 @@ class SpriteTests(unittest.TestCase):
         self.assertEqual(d[0], "struggle")
         self.assertTrue(23 <= d[1] <= 50)                              # 按住时循环中间那段
         pl.release()
-        for _ in range(20):
+        for _ in range(40):
             d = pl.step(1 / 12)
         self.assertEqual(pl.cur, "stand")
 
@@ -94,7 +172,14 @@ class SpriteTests(unittest.TestCase):
             d = pl.step(1 / 12)
         self.assertEqual(d[0], "stand")                                 # 还没解开：先接着站着
         ready.add("cat")
-        self.assertEqual(pl.step(1 / 12), ("cat", 0))                   # 好了从第一帧开始
+        d = pl.step(1 / 12)
+        if d[0] == "pop":                                                # 站姿对不上：先转场
+            self.assertEqual(d[2], ("cat", 0))
+            for _ in range(30):
+                d = pl.step(1 / 60)
+                if d[0] != "pop":
+                    break
+        self.assertEqual(d, ("cat", 0))                                  # 好了从第一帧开始
 
     def test_girl_click_pats_drag_struggles_and_idles_randomly(self):
         from app.pet.girl import Girl
@@ -113,7 +198,7 @@ class SpriteTests(unittest.TestCase):
         for _ in range(12 * 400):
             clock[0] += 1 / 12
             d = g.update(1 / 12)
-            if d[0] not in ("stand", "mix"):
+            if d[0] not in ("stand", "pop"):
                 acts.add(d[0])
         self.assertTrue(acts)
         self.assertTrue(acts <= set(self.sp.ids("random")))            # 自己待机时只做随机动作
@@ -144,6 +229,141 @@ class SpriteTests(unittest.TestCase):
         js = (ROOT / "web" / "js" / "app.js").read_text("utf-8")
         self.assertNotIn("onPetFile", js)
         self.assertNotIn("换形象", js)
+
+
+class PetSizeAndBubbleTests(unittest.TestCase):
+    """桌宠小一点；对话框大一点、字清楚，而且不跟着桌宠大小缩。"""
+
+    def _host(self, user=1.0, ui=1.0):
+        from types import SimpleNamespace
+
+        from app import defaults
+        from app.pet import host as H
+        from app.pet.sprite import Renderer, Sprites
+
+        sp = Sprites()
+        h = SimpleNamespace(ui=ui, k=ui * user * H.BASE, sp=sp, bh=round(H.BUBBLE_H * ui), _bubble=(None, b""),
+                            colors=H.bubble_colors(dict(defaults.DEFAULT_PET)))
+        h.renderer = Renderer(sp, h.k)
+        h.ww = H.window_width(h.renderer.w, ui, h.k, sp.foot[0])
+        h.ox = (h.ww - h.renderer.w) // 2
+        return H, h
+
+    @staticmethod
+    def _box_cols(img):
+        """对话框里不透明的列：(最左, 最右)。"""
+        import numpy as np
+
+        a = np.asarray(img)[..., 3]
+        cols = np.where(a.max(axis=0) > 0)[0]
+        return int(cols.min()), int(cols.max())
+
+    def test_pet_is_smaller_by_default(self):
+        from app.pet import host as H
+        from app.pet.sprite import Sprites
+
+        sp = Sprites()
+        self.assertLessEqual(H.BASE, 0.6)
+        self.assertLess(sp.height * H.BASE, 200)          # “中”号、100% 缩放时人物不到 200 像素高
+        self.assertGreater(sp.height * H.BASE * 0.7, 100)  # 最小号也还看得清
+
+    def test_bubble_does_not_shrink_with_the_pet(self):
+        H, small = self._host(user=0.7)
+        _, big = self._host(user=1.6)
+        self.assertEqual(small.bh, big.bh)
+        text = "主人～我刚刚刷到一个超可爱的小猫视频，已经帮你点赞啦！"
+        a = H.draw_bubble(text, small.ww, small.bh, small.ui, small.colors, max_w=H.BUBBLE_W)
+        b = H.draw_bubble(text, big.ww, big.bh, big.ui, big.colors, max_w=H.BUBBLE_W)
+        l1, r1 = self._box_cols(a)
+        l2, r2 = self._box_cols(b)
+        self.assertEqual(r1 - l1, r2 - l2)
+        self.assertGreaterEqual(small.ww, H.BUBBLE_W)       # 桌宠再小，窗口也放得下整个对话框
+
+    def test_bubble_uses_a_clear_font_at_readable_size(self):
+        from app.publish import fonts
+
+        H, h = self._host()
+        self.assertGreaterEqual(H.BUBBLE_FONT, 16)
+        calls = []
+        real = fonts.runs
+
+        def spy(text, size, clear=False):
+            calls.append((size, clear))
+            return real(text, size, clear)
+
+        H.bubble_box.cache_clear()
+        with mock.patch.object(fonts, "runs", spy):
+            H.draw_bubble("今天刷到三个好玩的视频～", h.ww, h.bh, h.ui, h.colors, max_w=H.BUBBLE_W)
+        self.assertTrue(calls)
+        self.assertTrue(all(c for _, c in calls))            # 全用系统字体（微软雅黑），不用卡通字体
+        self.assertTrue(all(s >= 16 for s, _ in calls))
+
+    def test_long_text_fits_in_four_lines(self):
+        import numpy as np
+
+        H, h = self._host()
+        img = H.draw_bubble("这是一句很长很长的话，" * 6, h.ww, h.bh, h.ui, h.colors, max_w=H.BUBBLE_W)
+        a = np.asarray(img)[..., 3]
+        self.assertEqual(a.shape, (h.bh, h.ww))
+        self.assertGreater(a[2:].max(), 0)
+        from app.publish import fonts
+
+        drawn = []
+        real = fonts.draw_text
+        with mock.patch.object(fonts, "draw_text", lambda d, xy, t, *a, **k: drawn.append(t) or real(d, xy, t, *a, **k)):
+            H.bubble_box.cache_clear()
+            H.draw_bubble("这是一句非常非常长的话，" * 20, h.ww, h.bh, h.ui, h.colors, max_w=H.BUBBLE_W)
+        self.assertLessEqual(len(drawn), 5)
+        self.assertTrue(drawn[-1].endswith("…"))                     # 放不下的收尾加省略号
+        self.assertGreaterEqual(H.BUBBLE_FONT_MIN, 15)                 # 字再多也不缩得太小
+
+    def test_default_text_color_is_darker_and_old_default_is_migrated(self):
+        from app import defaults
+        from app.pet import host as H
+
+        self.assertEqual(defaults.DEFAULT_PET["bubble_text"], "#B3245F")
+        db = mock.Mock()
+        db.get_json.return_value = {"bubble_text": "#de4684"}
+        self.assertEqual(H.pet_settings(db)["bubble_text"], "#B3245F")
+        db.get_json.return_value = {"bubble_text": "#112233"}       # 自己改过的不动
+        self.assertEqual(H.pet_settings(db)["bubble_text"], "#112233")
+
+    def test_pet_is_centered_under_the_bubble_in_the_middle_of_the_screen(self):
+        H, h = self._host()
+        wa = (0, 0, 1920, 1040)
+        wx, px, lo, hi = H.place_window(900, h.renderer.w, h.ww, H.BUBBLE_W, wa)
+        self.assertEqual(px, h.ox)
+        self.assertEqual((lo, hi), (0, None))
+        self.assertEqual(wx, 900 - h.ox)
+
+    def test_bubble_stays_on_screen_at_both_edges(self):
+        H, h = self._host()
+        r = h.renderer
+        wa = (0, 0, 1280, 720)
+        fx = h.sp.foot[0] * h.k
+        text = "主人～我刚刚刷到一个超可爱的小猫视频，已经帮你点赞啦！要不要一起看看？"
+        for pet_x in (wa[0] - fx + 60 * h.k, wa[2] - fx - 60 * h.k):   # _clamp_x 允许走到的最边上
+            wx, px, lo, hi = H.place_window(pet_x, r.w, h.ww, H.BUBBLE_W, wa)
+            self.assertGreaterEqual(px, 0)
+            self.assertLessEqual(px + r.w, h.ww)                        # 桌宠整个在窗口里
+            img = H.draw_bubble(text, h.ww, h.bh, h.ui, h.colors, max_w=H.BUBBLE_W,
+                                tail_x=px + r.w // 2, lo=lo, hi=hi)
+            left, right = self._box_cols(img)
+            self.assertGreaterEqual(wx + left, wa[0], pet_x)            # 对话框整个在屏幕里
+            self.assertLessEqual(wx + right, wa[2], pet_x)
+
+    def test_composed_frame_has_bubble_on_top_and_pet_below(self):
+        import numpy as np
+
+        H, h = self._host()
+        r = h.renderer
+        raw = H.compose_frame(h, ("stand", 0), "你好呀", h.ox)
+        a = np.frombuffer(raw, np.uint8).reshape(h.bh + r.h, h.ww, 4)[..., 3]
+        self.assertGreater(a[:h.bh].max(), 0)
+        self.assertGreater(a[h.bh:].max(), 0)
+        self.assertEqual(a[h.bh:, :h.ox].max(), 0)                       # 桌宠居中，两边透明
+        empty = H.compose_frame(h, ("stand", 0), "", h.ox)
+        self.assertEqual(np.frombuffer(empty, np.uint8).reshape(h.bh + r.h, h.ww, 4)[:h.bh, :, 3].max(), 0)
 
 
 # ---------------------------------------------------------------- 人设

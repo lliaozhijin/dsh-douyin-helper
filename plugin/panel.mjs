@@ -24,7 +24,7 @@ export const ENGINE_ACTIONS = new Set([
   'open_panel', 'open_data_dir',
 ])
 // 插件自己做的事（软件没开起来时也能用）
-export const HOST_ACTIONS = new Set(['retry_setup', 'restart_engine', 'open_home', 'open_log'])
+export const HOST_ACTIONS = new Set(['retry_setup', 'restart_engine', 'open_home', 'open_log', 'open_data', 'pick_folder', 'check_data_dir', 'move_data'])
 
 // ---------- 和软件说话（本机接口） ----------
 

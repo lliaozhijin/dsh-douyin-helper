@@ -5,7 +5,9 @@ sprites/ 里每个动作一张透明背景的精灵图（WebP）+ manifest.json�
 - pat 摸头：鼠标单击她时；
 - struggle 挣扎：鼠标按住拖动时（先放一遍开头，再循环中间那段，松手落地后淡回站立）；
 - balloon 吹气球 / cat 逗猫 / sleep 呼呼大睡 / wave 挥手 / listen 听语音 / computer 玩电脑：待机时她自己随机做。
-每个动作的播放方案（正放区间、倒放回站立、淡入淡出）写在 manifest 的 plan 里。
+每个动作的播放方案写在 manifest 的 plan 里：正放区间、倒放回站立，以及哪些帧能和站立直接切换（enter / exit / jump，
+tools/pet_sprites/transitions.py 算的）。动作之间不用叠化（两个半透明的人叠在一起，12 帧/秒下看着一卡一卡的）：
+姿势对得上就直接切；对不上就放一段“转场”——先压扁一下、冒几颗小星星、再弹起来变成新的姿势，按窗口刷新的速度放，很顺。
 """
 from __future__ import annotations
 
@@ -74,29 +76,36 @@ class Sprites:
 
 
 # ---------- 播放方案 → 一帧一帧 ----------
-def timeline(sp: Sprites, aid: str) -> list:
-    """一次性动作从头到尾的帧序列。每一项是 (动作, 帧号) 或 ("mix", (动作, 帧号), (动作, 帧号), 比例)。"""
+POP_SEC = 0.34          # 一次转场多长（秒）
+POP_STEPS = 20          # 转场分成多少步画（约 60 次/秒，和窗口刷新一样顺）
+POP_SPLIT = 0.4         # 前 40% 压扁旧姿势，后面弹起新姿势
+
+
+def timeline(sp: Sprites, aid: str, from_desc=None) -> tuple[list, int]:
+    """一次性动作的帧序列，和做完以后站立从第几帧接着循环。
+
+    每一项是 (动作, 帧号)，或者 ("pop", 从哪一帧, 到哪一帧) —— 一段转场。
+    from_desc：现在正显示的那一帧（站立的第几帧，或者正在做的别的动作）；姿势对不上就先放一段转场再开始。"""
     p = sp.plan(aid)
     n = sp.count(aid)
     start, end = int(p.get("start", 0)), int(p.get("end", n - 1))
     seq: list = []
-    k = int(p.get("fade_in", 0))
-    for s in range(1, k + 1):
-        seq.append(("mix", (IDLE, 0), (aid, start), s / (k + 1)))
+    if from_desc is not None and not (from_desc[0] == IDLE and from_desc[1] in (p.get("enter") or [])):
+        seq.append(("pop", tuple(from_desc), (aid, start)))
     seq += [(aid, i) for i in range(start, end + 1)]
     last = (aid, end)
     back = p.get("back")
     if back:
         a, b = int(back[0]), int(back[1])
-        x = int(p.get("xfade", 0))
-        for s in range(1, x + 1):
-            seq.append(("mix", last, (aid, a), s / (x + 1)))
+        if not p.get("jump"):
+            seq.append(("pop", last, (aid, a)))
         seq += [(aid, i) for i in range(a, b - 1, -1)]
         last = (aid, b)
-    k = int(p.get("fade_out", 0))
-    for s in range(1, k + 1):
-        seq.append(("mix", last, (IDLE, 0), s / (k + 1)))
-    return seq
+    ex = p.get("exit")
+    if ex is None:
+        seq.append(("pop", last, (IDLE, 0)))
+        return seq, 0
+    return seq, int(ex)
 
 
 class Player:
@@ -111,75 +120,136 @@ class Player:
         self.pos = 0
         self.idle_i = 0
         self.acc = 0.0
+        self.fx_t = 0.0                 # 正在放的转场放了多久
         self.holding = False
         self._hold_loop: tuple[int, int] | None = None
         self.loop_i = 0
+        self.resume = 0                 # 动作做完，站立从第几帧接着循环（和动作最后一帧对得上的那帧）
+        self.pending = ""               # 等站立放到对得上的帧再开始的动作
+        self.pending_wait = 0
+        self._waiting = False
 
     @property
     def busy(self) -> bool:
-        return self.cur != IDLE
+        return self.cur != IDLE or bool(self.pending)
 
-    def play(self, aid: str) -> None:
+    def shown(self):
+        """现在画面上是哪一帧（转场时算它要变成的那一帧）。"""
+        d = self.current()
+        return d[2] if d[0] == "pop" else d
+
+    def play(self, aid: str, wait: bool = False) -> None:
+        """做一个动作。wait=True（自己随机做的、不着急的）：站立放到姿势对得上的那几帧再直接切进去，
+        最多等一圈；不等的（被点了）姿势对不上就用转场。"""
         self.preload(aid)
-        self.cur, self.seq, self.pos, self.holding = aid, timeline(self.sp, aid), 0, False
+        if wait and self.cur == IDLE and not self.holding:
+            enter = self.sp.plan(aid).get("enter") or []
+            if enter and self.idle_i not in enter:
+                self.pending, self.pending_wait = aid, 0
+                return
+        self._start(aid, self.shown())
+
+    def _start(self, aid: str, from_desc) -> None:
+        self.pending = ""
+        seq, resume = timeline(self.sp, aid, from_desc)
+        self.cur, self.seq, self.pos, self.holding, self.resume = aid, seq, 0, False, resume
+        self.fx_t = 0.0
+        self.acc = 0.0
 
     def hold(self, aid: str) -> None:
         """按住拖动：先放开头，再循环 plan.loop。"""
         self.preload(aid)
         p = self.sp.plan(aid)
         a, b = p.get("intro", [0, 0])
+        frm = self.shown()
+        self.pending = ""
         self.cur, self.holding = aid, True
-        self.seq = [(aid, i) for i in range(int(a), int(b) + 1)]
+        self.seq = [] if (frm[0] == IDLE and frm[1] in (p.get("enter") or [])) else [("pop", frm, (aid, int(a)))]
+        self.seq += [(aid, i) for i in range(int(a), int(b) + 1)]
         self.pos = 0
+        self.fx_t = 0.0
+        self.acc = 0.0
         self._hold_loop = tuple(p.get("loop", [0, self.sp.count(aid) - 1]))
         self.loop_i = self._hold_loop[0]
 
     def release(self) -> None:
-        """松手并且落地了：从当前这一帧淡回站立。"""
+        """松手并且落地了：转场回站立。"""
         if not self.holding:
             return
-        last = self.current()
-        k = int(self.sp.plan(self.cur).get("fade_out", 4))
-        self.seq = [("mix", last, (IDLE, 0), s / (k + 1)) for s in range(1, k + 1)]
+        last = self.shown()
+        self.seq = [("pop", last, (IDLE, 0))]
         self.pos = 0
+        self.fx_t = 0.0
+        self.resume = 0
         self.holding = False
 
     def stop(self) -> None:
-        self.cur, self.seq, self.pos, self.holding = IDLE, [], 0, False
+        self.cur, self.seq, self.pos, self.holding, self.pending = IDLE, [], 0, False, ""
         self.idle_i = 0
+        self.fx_t = 0.0
 
     def current(self):
         if self.cur == IDLE or not self.ready(self.cur):
             return (IDLE, self.idle_i)
         if self.pos < len(self.seq):
-            return self.seq[self.pos]
+            it = self.seq[self.pos]
+            if it[0] == "pop":
+                q = min(POP_STEPS, int(self.fx_t / POP_SEC * POP_STEPS))
+                return ("pop", it[1], it[2], q)
+            return it
         if self.holding and self._hold_loop:
             return (self.cur, self.loop_i)
-        return (IDLE, 0)
+        return (IDLE, self.idle_i)
+
+    def _in_pop(self) -> bool:
+        return (self.cur != IDLE and self.ready(self.cur) and self.pos < len(self.seq)
+                and self.seq[self.pos][0] == "pop")
 
     def step(self, dt: float):
+        if self._in_pop():
+            # 转场按时间放（窗口每次刷新都往前走一点），不按 12 帧/秒
+            self.fx_t += dt
+            if self.fx_t >= POP_SEC:
+                self.fx_t = 0.0
+                self.acc = 0.0
+                self._next_item()
+            return self.current()
         self.acc += dt
         frame_t = 1.0 / self.sp.fps
         while self.acc >= frame_t:
             self.acc -= frame_t
             self._advance()
+            if self._in_pop():
+                self.acc = 0.0
+                break
         return self.current()
+
+    def _next_item(self) -> None:
+        self.pos += 1
+        if self.pos < len(self.seq) or self.holding:
+            return
+        self.cur, self.seq, self.pos = IDLE, [], 0
+        self.idle_i = self.resume
 
     def _advance(self) -> None:
         if self.cur != IDLE and not self.ready(self.cur):
             self._waiting = True                        # 帧还没解开：先接着站着
-        elif getattr(self, "_waiting", False):
+        elif self._waiting:
             self._waiting = False                       # 刚准备好：这一拍先显示第一帧，不跳过
             return
+        if self.pending and self.cur == IDLE:
+            # 正显示的这一帧站立和动作第一帧对得上（或者等了一整圈）：下一拍直接切进去
+            self.pending_wait += 1
+            enter = self.sp.plan(self.pending).get("enter") or []
+            if (self.idle_i in enter and self.ready(self.pending)) or self.pending_wait > 2 * self.sp.count(IDLE):
+                self._start(self.pending, (IDLE, self.idle_i))
+                return
         if self.cur == IDLE or not self.ready(self.cur):
             a, b = self.sp.plan(IDLE).get("loop", [0, self.sp.count(IDLE) - 1])
             self.idle_i = a if self.idle_i >= b else self.idle_i + 1
             return
         if self.pos < len(self.seq):
-            self.pos += 1
-            if self.pos < len(self.seq) or self.holding:
-                return
-            self.cur, self.seq, self.pos, self.idle_i = IDLE, [], 0, 0
+            self._next_item()
             return
         if self.holding and self._hold_loop:
             a, b = self._hold_loop
@@ -283,18 +353,79 @@ class Renderer:
         out[oy:oy + h, ox:ox + w] = f[:h, :w]
         return out
 
+    def _ready_key(self, desc):
+        if desc[0] == "pop":
+            return (self.ready(desc[1][0]), self.ready(desc[2][0]))
+        return self.ready(desc[0])
+
+    def _pop(self, desc):
+        """转场的一步：前一段把旧姿势往下压扁，后一段新姿势弹起来（带一点回弹），中间冒一圈小星星。
+        以脚底为中心缩放，所以她不会飘；不把两个人叠在一起。"""
+        import math
+
+        import numpy as np
+        _, a, b, q = desc
+        p = max(0.0, min(1.0, q / POP_STEPS))
+        if p < POP_SPLIT:
+            u = p / POP_SPLIT
+            src, sy, sx, hop = a, 1 - 0.16 * u * u, 1 + 0.10 * u * u, 0.0
+        else:
+            u = (p - POP_SPLIT) / (1 - POP_SPLIT)
+            wob = (1 - u) ** 2 * math.cos(2.5 * math.pi * u)
+            src, sy, sx = b, 1 - 0.16 * wob, 1 + 0.10 * wob
+            hop = 10 * self.store * math.sin(math.pi * u) * (1 - u)
+        base = self._canvas(src)
+        fx, fy = self.sp.foot[0] * self.store, self.sp.foot[1] * self.store
+        nw, nh = max(1, round(self.sw * sx)), max(1, round(self.sh * sy))
+        img = Image.frombuffer("RGBa", (self.sw, self.sh), base.tobytes(), "raw", "RGBa", 0, 1).resize((nw, nh), Image.BILINEAR)
+        out = Image.new("RGBa", (self.sw, self.sh), (0, 0, 0, 0))
+        out.paste(img, (round(fx - fx * sx), round(fy - fy * sy - hop)))
+        arr = np.asarray(out).copy()
+        sp = self._sparkles(p)
+        if sp is not None:
+            sa = sp[..., 3:4].astype(np.uint16)
+            arr = (sp.astype(np.uint16) + (arr.astype(np.uint16) * (255 - sa) + 127) // 255).astype(np.uint8)
+        return arr
+
+    def _sparkles(self, p: float):
+        """转场中间冒出的一圈小星星（粉色、金色交替），从身体周围往外飞、变小、变淡。"""
+        import math
+
+        import numpy as np
+        t = (p - 0.25) / 0.75
+        if t <= 0 or t >= 1:
+            return None
+        from PIL import ImageDraw
+        k = self.store
+        cx, cy = self.sp.foot[0] * k, (self.sp.foot[1] - self.sp.height * 0.5) * k
+        reach = self.sp.height * k * (0.32 + 0.30 * t)
+        size = (1 - t) * 11 * k + 2
+        alpha = int(255 * (1 - t) ** 1.2)
+        img = Image.new("RGBA", (self.sw, self.sh), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        for n in range(8):
+            ang = n * math.pi / 4 + 0.35
+            x = cx + math.cos(ang) * reach * (0.85 if n % 2 else 1.0)
+            y = cy + math.sin(ang) * reach * 0.9
+            col = (255, 143, 177) if n % 2 else (255, 214, 92)
+            r, r2 = size, size * 0.32
+            pts = []
+            for j in range(8):
+                rr = r if j % 2 == 0 else r2
+                a2 = j * math.pi / 4
+                pts.append((x + math.cos(a2) * rr, y + math.sin(a2) * rr))
+            d.polygon(pts, fill=col + (alpha,))
+            d.ellipse([x - r2 * 0.8, y - r2 * 0.8, x + r2 * 0.8, y + r2 * 0.8], fill=(255, 255, 255, alpha))
+        r, g, b_, a = img.convert("RGBa").split()
+        return np.asarray(Image.merge("RGBA", (b_, g, r, a)))
+
     def bytes(self, desc) -> bytes:
         """当前帧（整张画布，预乘 BGRA）。同一帧连着要（窗口 60 次/秒、动画 12 帧/秒）只算一次。"""
         import numpy as np
-        key = (desc, self.ready(desc[0]) if desc[0] != "mix" else (self.ready(desc[1][0]), self.ready(desc[2][0])))
+        key = (desc, self._ready_key(desc))
         if self._memo[0] == key:
             return self._memo[1]
-        if desc[0] == "mix":
-            a, b = self._canvas(desc[1]).astype(np.uint16), self._canvas(desc[2]).astype(np.uint16)
-            t = int(round(float(desc[3]) * 256))
-            arr = ((a * (256 - t) + b * t + 128) >> 8).astype(np.uint8)
-        else:
-            arr = self._canvas(desc)
+        arr = self._pop(desc) if desc[0] == "pop" else self._canvas(desc)
         if (self.sw, self.sh) != (self.w, self.h):
             # 已经是预乘过的数据：按 RGBa 模式放大，不会再乘一次透明度（通道顺序不影响缩放）
             arr = np.asarray(Image.frombuffer("RGBa", (self.sw, self.sh), arr.tobytes(), "raw", "RGBa", 0, 1)

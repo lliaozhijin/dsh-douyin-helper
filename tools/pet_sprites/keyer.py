@@ -1,4 +1,5 @@
-"""绿幕视频 → 透明帧。按每段视频自己的绿色估计背景；只在边缘去绿边，不碰身上本来的浅绿色（袜子）。"""
+"""绿幕视频 → 透明帧。按每段视频自己的绿色估计背景；这里只在边缘去绿边。
+腿上的浅绿（绿幕反光）在 finalize.py 生成 WebP 时由 skin_fix.py 改回肤色。"""
 import subprocess, json, sys
 import numpy as np
 from PIL import Image

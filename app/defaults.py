@@ -134,7 +134,7 @@ DEFAULT_PET = {
     # 对话框颜色（桌宠页可以改）
     "bubble_bg": "#FFE8F2",      # 底色
     "bubble_border": "#FF8CB9",  # 边框
-    "bubble_text": "#DE4684",    # 文字
+    "bubble_text": "#B3245F",    # 文字（深一点的玫红，浅粉底上看得清）
     "x": None,            # 上次的位置（屏幕横坐标）
 }  # pink: 粉色 Q 版（默认）/ blue: 蓝白
 

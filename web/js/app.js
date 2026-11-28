@@ -1686,7 +1686,7 @@ function renderPet() {
           <div class="bubble-colors">
             <label>底色<input id="p-bb" type="color" value="${esc(s.bubble_bg || "#FFE8F2")}"></label>
             <label>边框<input id="p-bd" type="color" value="${esc(s.bubble_border || "#FF8CB9")}"></label>
-            <label>文字<input id="p-bt" type="color" value="${esc(s.bubble_text || "#DE4684")}"></label>
+            <label>文字<input id="p-bt" type="color" value="${esc(s.bubble_text || "#B3245F")}"></label>
             <button type="button" class="btn btn-sm" data-act="pet-colors-reset">恢复默认颜色</button>
           </div>
           <div class="bubble-preview" id="bubble-preview">主人好～我来陪你啦！</div>
@@ -2543,7 +2543,7 @@ const ACT = {
   },
 
   "pet-save": async () => { await call("save_pet", collectPet()); S.pet = await call("get_pet"); renderPet(); toast("桌宠设置已保存"); },
-  "pet-colors-reset": () => { $("#p-bb").value = "#FFE8F2"; $("#p-bd").value = "#FF8CB9"; $("#p-bt").value = "#DE4684"; updateBubblePreview(); },
+  "pet-colors-reset": () => { $("#p-bb").value = "#FFE8F2"; $("#p-bd").value = "#FF8CB9"; $("#p-bt").value = "#B3245F"; updateBubblePreview(); },
   "pet-do": async (el) => { await call("pet_action", el.dataset.id); },
   "pet-preview": async (el) => { el.disabled = true; const url = await call("pet_preview", "current"); $("#pet-preview-box").innerHTML = `<img class="pet-grid" src="${url}" alt="动作预览">`; el.disabled = false; },
 

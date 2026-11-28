@@ -4,7 +4,7 @@
 //   python\        电脑上没有合适的 Python 3.11 / 3.12 时，自动下载官方 Python 3.12 装到这里（只装给当前用户）
 //   venv\          这个插件自己的 Python 环境（依赖装在这里，不碰电脑上别的 Python）
 //   app\<版本>\    程序文件的副本：插件更新时换一份新的，DeepSeek 更新插件时不会和正在运行的程序抢文件
-//   data\          数据（人设、记忆、登录状态……）：插件更新 / 重装都不会动它
+//   data\          数据（人设、记忆、登录状态……）：插件更新 / 重装都不会动它；设置页可以换到别的文件夹（plugin/datadir.mjs）
 //   setup\         准备环境时的临时文件和记录
 //
 // 只在出错时写日志（data\logs\dsh-plugin.log）。
@@ -15,6 +15,7 @@ import fsp from 'node:fs/promises'
 import { once } from 'node:events'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
+import { defaultDataDir, missingReason, resolveDataDir } from './datadir.mjs'
 
 export const PY_VERSION = '3.12.10'          // 3.12 最后一个带 Windows 安装程序的版本
 export const PY_MINORS = [12, 11]            // 能用的 Python：3.12 或 3.11（64 位）
@@ -37,10 +38,9 @@ export function homeDir(config = {}, env = process.env) {
   return join(base, 'aiWannaTikTok-dsh')
 }
 
-export function layout(home) {
+export function layout(home, data = join(home, 'data')) {
   const venv = join(home, 'venv')
   const setup = join(home, 'setup')
-  const data = join(home, 'data')
   return {
     home,
     venv,
@@ -56,6 +56,13 @@ export function layout(home) {
     status: join(setup, 'status.json'),
     log: join(data, 'logs', 'dsh-plugin.log'),
   }
+}
+
+// 运行环境文件夹 + 数据文件夹（数据文件夹可以在设置页改，见 plugin/datadir.mjs）
+export function resolveLayout(config = {}, env = process.env) {
+  const home = homeDir(config, env)
+  const { dir, source } = resolveDataDir(home, config)
+  return Object.assign(layout(home, dir), { dataSource: source, dataDefault: defaultDataDir(home) })
 }
 
 export function logError(L, msg) {
@@ -662,7 +669,11 @@ export function engineEnv(L, env = process.env, extra = {}) {
 
 // 准备好运行环境，返回 { L, appDir, python, pythonw }。环境已经好了就只做文件检查（不起任何进程）。
 export async function ensureRuntime({ root, config = {}, env = process.env, signal, status = () => {}, runFn = run, fetchFn } = {}) {
-  const L = layout(homeDir(config, env))
+  const L = resolveLayout(config, env)
+  const miss = missingReason(L.data, L.dataSource)
+  if (miss) {
+    throw Object.assign(new Error(`找不到她的数据文件夹 ${L.data}：${miss}。插上硬盘后点“重试”，或者在“运行环境 → 数据存放位置”里换一个`), { code: 'DATA_MISSING' })
+  }
   for (const d of [L.home, L.apps, L.data, L.setup]) fs.mkdirSync(d, { recursive: true })
   const release = await takeLock(L.lock, { signal, status })
   try {

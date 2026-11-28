@@ -304,3 +304,99 @@ test('运行环境没准备好：仪表盘显示原因和“重试”；后台�
   assert.ok(textOf(t2).includes('重启 DeepSeek Harness'))
   mini2.unmount()
 })
+
+test('运行环境 → 数据存放位置：显示现在的位置；“浏览…”选文件夹后自动检查，“搬过去”带上删旧的选项', async () => {
+  const mini = miniReact()
+  const { exp } = loadBundle(mini)
+  const snap = { ...READY, data: { dir: 'C:\\h\\data', source: 'default', defaultDir: 'C:\\h\\data', missing: '', locked: false }, move: { state: 'idle' } }
+  const invoked = []
+  const { ctx, regs } = fakeCtx((endpoint, args) => {
+    if (endpoint === 'douyinHelper/snapshot') return { ok: true, value: snap }
+    invoked.push(args)
+    if (args.action === 'pick_folder') {           // 选得慢：先 pending，下一次 snapshot 里有结果
+      snap.pick = { open: false, seq: 4, dir: 'D:\\桌宠数据', cancelled: false, error: '' }
+      return { ok: true, value: { ok: true, data: { pending: true, seq: 4 } } }
+    }
+    if (args.action === 'check_data_dir') {
+      return { ok: true, value: { ok: true, data: { dir: 'D:\\桌宠数据', canMove: true, canSwitch: false, existing: false, tips: ['要复制 120 MB，那里还有 80 GB 空间'], warnings: [] } } }
+    }
+    if (args.action === 'move_data') return { ok: true, value: { ok: true, data: { started: true } } }
+    return { ok: true, value: { ok: true, data: true } }
+  })
+  exp.apply(ctx)
+  const Section = regs.find((r) => r.opts.name === 'settings.section').Comp
+  const el = mini.React.createElement(Section, { close() {} })
+  let tree = await mini.render(el)
+  button(tree, '运行环境').props.onClick()
+  tree = await mini.render(el)
+  let text = textOf(tree)
+  for (const s of ['数据存放位置', 'C:\\h\\data', '默认位置', '记忆（app.db）']) assert.ok(text.includes(s), s)
+  assert.equal(button(tree, '检查').props.disabled, true, '没填路径不能检查')
+  assert.equal(findAll(tree, (n) => n.tag === 'button' && textOf(n.children) === '改回默认位置').length, 0, '已经是默认位置')
+
+  button(tree, '浏览…').props.onClick()
+  tree = await mini.render(el)
+  assert.equal(button(tree, '选择中…').props.disabled, true)
+  await new Promise((r) => setTimeout(r, 900))         // 等设置页从 snapshot 里拿到选好的文件夹
+  tree = await mini.render(el)
+  const pick = invoked.find((a) => a.action === 'pick_folder')
+  assert.equal(pick.payload.initial, 'C:\\h\\data')
+  const chk = invoked.find((a) => a.action === 'check_data_dir')
+  assert.equal(chk.payload.dir, 'D:\\桌宠数据')
+  text = textOf(tree)
+  assert.ok(text.includes('要复制 120 MB'))
+  const box = findAll(tree, (n) => n.tag === 'input' && n.props.type === 'checkbox')[0]
+  assert.equal(box.props.checked, true, '默认搬完删掉原来的')
+  button(tree, '搬过去').props.onClick()
+  tree = await mini.render(el)
+  const mv = invoked.find((a) => a.action === 'move_data')
+  assert.equal(JSON.stringify(mv.payload), JSON.stringify({ dir: 'D:\\桌宠数据', mode: 'move', deleteOld: true }))
+
+  // 搬的时候：显示进度，按钮都不能点；仪表盘也显示在搬
+  snap.move = { state: 'working', text: '正在复制… 10 MB / 120 MB', percent: 8, at: 2 }
+  tree = await mini.render(el)
+  text = textOf(tree)
+  assert.ok(text.includes('正在复制… 10 MB / 120 MB'))
+  assert.equal(button(tree, '浏览…').props.disabled, true)
+  button(tree, '仪表盘').props.onClick()
+  tree = await mini.render(el)
+  assert.ok(textOf(tree).includes('正在搬她的数据'))
+  mini.unmount()
+})
+
+test('数据文件夹找不到了：仪表盘的错误卡片上能直接去换位置；已有数据的文件夹显示“改用那里的数据”', async () => {
+  const mini = miniReact()
+  const { exp } = loadBundle(mini)
+  const snap = {
+    ...READY, state: null, engine: { running: false },
+    setup: { state: 'error', code: 'DATA_MISSING', text: '没准备好：找不到她的数据文件夹 E:\\pet', detail: [] },
+    data: { dir: 'E:\\pet', source: 'custom', defaultDir: 'C:\\h\\data', missing: '找不到 E:\\ 盘（移动硬盘、U 盘没插上？）', locked: false },
+    move: { state: 'idle' },
+  }
+  const invoked = []
+  const { ctx, regs } = fakeCtx((endpoint, args) => {
+    if (endpoint === 'douyinHelper/snapshot') return { ok: true, value: snap }
+    invoked.push(args)
+    if (args.action === 'check_data_dir') {
+      return { ok: true, value: { ok: true, data: { dir: 'C:\\h\\data', canMove: false, canSwitch: true, existing: true, tips: ['那里已经有她的数据了'], warnings: [] } } }
+    }
+    return { ok: true, value: { ok: true, data: { started: true } } }
+  })
+  exp.apply(ctx)
+  const Section = regs.find((r) => r.opts.name === 'settings.section').Comp
+  const el = mini.React.createElement(Section, { close() {} })
+  let tree = await mini.render(el)
+  button(tree, '换数据位置').props.onClick()
+  tree = await mini.render(el)
+  assert.ok(textOf(tree).includes('移动硬盘、U 盘没插上'))
+  button(tree, '改回默认位置').props.onClick()
+  tree = await mini.render(el)
+  assert.equal(invoked.find((a) => a.action === 'check_data_dir').payload.dir, 'C:\\h\\data')
+  assert.equal(findAll(tree, (n) => n.tag === 'button' && textOf(n.children) === '搬过去').length, 0)
+  button(tree, '改用那里的数据').props.onClick()
+  await mini.render(el)
+  const mv = invoked.find((a) => a.action === 'move_data')
+  assert.equal(mv.payload.mode, 'switch')
+  assert.equal(mv.payload.deleteOld, false)
+  mini.unmount()
+})

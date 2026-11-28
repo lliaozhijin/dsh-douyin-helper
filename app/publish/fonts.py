@@ -54,11 +54,11 @@ def strip_emoji(text: str) -> str:
     return "".join(c for c in text if not is_emoji(c))
 
 
-def runs(text: str, size: int):
-    """把一行字按字体切成几段：[(字, 字体)]，相邻同字体的字合在一起。"""
+def runs(text: str, size: int, clear: bool = False):
+    """把一行字按字体切成几段：[(字, 字体)]，相邻同字体的字合在一起。clear=True：全用清楚的系统字体（小字更好认）。"""
     out: list[tuple[str, ImageFont.FreeTypeFont]] = []
     for ch in strip_emoji(text):
-        f = cute(size) if cute_covers(ch) else plain(size)
+        f = plain(size) if clear or not cute_covers(ch) else cute(size)
         if out and out[-1][1] is f:
             out[-1] = (out[-1][0] + ch, f)
         else:
@@ -66,20 +66,20 @@ def runs(text: str, size: int):
     return out
 
 
-def text_width(text: str, size: int) -> float:
-    return sum(f.getlength(t) for t, f in runs(text, size))
+def text_width(text: str, size: int, clear: bool = False) -> float:
+    return sum(f.getlength(t) for t, f in runs(text, size, clear))
 
 
-def draw_text(draw, xy, text: str, size: int, fill, stroke_width: int = 0, stroke_fill=None) -> float:
+def draw_text(draw, xy, text: str, size: int, fill, stroke_width: int = 0, stroke_fill=None, clear: bool = False) -> float:
     """按字体分段画一行字，返回画完后的 x。"""
     x, y = xy
-    for t, f in runs(text, size):
+    for t, f in runs(text, size, clear):
         draw.text((x, y), t, font=f, fill=fill, stroke_width=stroke_width, stroke_fill=stroke_fill)
         x += f.getlength(t)
     return x
 
 
-def wrap(text: str, size: int, max_w: float) -> list[str]:
+def wrap(text: str, size: int, max_w: float, clear: bool = False) -> list[str]:
     """按宽度折行；标点不放在行首。"""
     lines, cur = [], ""
     for ch in strip_emoji(text).replace("\r", ""):
@@ -88,7 +88,7 @@ def wrap(text: str, size: int, max_w: float) -> list[str]:
             cur = ""
             continue
         nxt = cur + ch
-        if cur and text_width(nxt, size) > max_w:
+        if cur and text_width(nxt, size, clear) > max_w:
             if ch in "，。！？～…、）》」,.!?~":
                 lines.append(nxt)
                 cur = ""

@@ -91,7 +91,7 @@ class Girl:
         aid = aid or self.choose()
         self.upcoming = ""
         self._last = aid
-        self.player.play(aid)
+        self.player.play(aid, wait=True)          # 等站立放到姿势对得上的那几帧再直接切进去
         if self.rnd.random() < 0.35:
             self.say(self.pick(ACTION_LINES.get(aid) or ["～"]))
         self.next_random = self.clock() + self.rnd.uniform(*RANDOM_GAP)
@@ -116,7 +116,7 @@ class Girl:
             self.say(self.pick(DRAG_LINES), 2.5)
 
     def end_drag(self, will_fall: bool) -> None:
-        """松手：离地面还远就继续挣扎着往下掉，落地再淡回站立。"""
+        """松手：离地面还远就继续挣扎着往下掉，落地再转场回站立。"""
         self.held = False
         self.falling = will_fall
         if not will_fall:
@@ -150,7 +150,7 @@ class Girl:
     def _maybe(self, aid: str) -> None:
         if not (self.player.busy or self.held or self.falling):
             self._last = aid
-            self.player.play(aid)
+            self.player.play(aid, wait=True)
 
     def on_event(self, ev: dict) -> None:
         kind, text = ev.get("kind"), (ev.get("text") or "").strip()

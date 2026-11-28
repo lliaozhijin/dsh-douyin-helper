@@ -9,10 +9,12 @@
 //   5. DeepSeek 关掉、插件被卸载 / 热更新：先通知软件正常退出（关好浏览器、存好登录状态），25 秒还没退再强制结束。
 //
 // 运行环境和数据都在 %LOCALAPPDATA%\aiWannaTikTok-dsh（插件配置 home 可以改），插件更新 / 重装不会丢数据。
-// 只在出错时记日志：%LOCALAPPDATA%\aiWannaTikTok-dsh\data\logs\dsh-plugin.log。
+// 数据（记忆、登录状态、草稿）可以在“设置 → AI也要刷抖音 → 运行环境 → 数据存放位置”里搬到别的文件夹（plugin/datadir.mjs）。
+// 只在出错时记日志：<数据文件夹>\logs\dsh-plugin.log。
 //
 // 可选配置（写在 profile 的 cordis.patch.yml 里，按 id: dsh-douyin-helper 覆盖）：
 //   home        运行环境和数据放哪
+//   dataDir     数据单独放哪（写了这个，设置页就不能再改数据位置）
 //   python      指定用哪个 Python 3.11 / 3.12（python.exe 的完整路径）
 //   pipIndex    指定装依赖用的下载源（默认依次试清华、PyPI 官方、阿里云）
 //   jianyingMcp 设成 false 就不在 DeepSeek 里挂剪映工具（软件自己剪视频不受影响）
@@ -21,7 +23,8 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ensureRuntime, engineEnv, homeDir, killTree, layout, logError } from './plugin/runtime.mjs'
+import { ensureRuntime, engineEnv, killTree, logError, resolveLayout } from './plugin/runtime.mjs'
+import { checkTarget, clearPointer, copyTree, fmtBytes, hasData, markData, missingReason, removeTree, samePath, writePointer } from './plugin/datadir.mjs'
 import { Progress } from './plugin/progress.mjs'
 import { ENGINE_ACTIONS, HOST_ACTIONS, asArgs, callEngine, loadServiceBase, makeServiceClass, slimState } from './plugin/panel.mjs'
 
@@ -69,22 +72,61 @@ export function engineCommand(rt) {
   return { file: rt.pythonw, args: [join(rt.appDir, 'run.py'), '--dsh'], cwd: rt.appDir }
 }
 
-async function mountJianying(ctx, rt, L, alive) {
-  if (typeof ctx?.plugin !== 'function') return
+// 挂上剪映 MCP 工具；返回挂上的那一份（搬数据时要卸下来、用新位置重新挂）
+async function mountJianying(ctx, rt, L, alive, importMod = () => import(MCP_CLIENT)) {
+  if (typeof ctx?.plugin !== 'function') return null
   let mod
   try {
-    mod = await import(MCP_CLIENT)
+    mod = await importMod()
   } catch (e) {
     logError(L, `没找到 ${MCP_CLIENT}，DeepSeek 里暂时用不了剪映工具（软件自己剪视频不受影响）：${e.message}`)
-    return
+    return null
   }
   const plugin = pickPlugin(mod)
-  if (!plugin) return logError(L, `${MCP_CLIENT} 的导出认不出来，没挂上剪映工具`)
-  if (!alive()) return
+  if (!plugin) { logError(L, `${MCP_CLIENT} 的导出认不出来，没挂上剪映工具`); return null }
+  if (!alive()) return null
   try {
-    ctx.plugin(plugin, mcpConfig(rt))
+    return ctx.plugin(plugin, mcpConfig(rt)) || null
   } catch (e) {
     logError(L, `挂剪映 MCP 工具失败：${e.message}`)
+    return null
+  }
+}
+
+// 弹出 Windows 的“选择文件夹”窗口（PowerShell + WinForms），把选中的路径用 UTF-8 写到标准输出
+export const PICK_FOLDER_PS = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$owner.FormBorderStyle = 'None'
+$owner.StartPosition = 'CenterScreen'
+$owner.Size = New-Object System.Drawing.Size(1, 1)
+$owner.Opacity = 0
+$owner.Show()
+$owner.Activate()
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = '选一个文件夹放她的数据（记忆、抖音登录状态、草稿）'
+$d.ShowNewFolderButton = $true
+if ($env:AIW_PICK_INIT -and (Test-Path -LiteralPath $env:AIW_PICK_INIT)) { $d.SelectedPath = $env:AIW_PICK_INIT }
+$r = $d.ShowDialog($owner)
+$owner.Close()
+if ($r -eq [System.Windows.Forms.DialogResult]::OK) {
+  $b = [System.Text.Encoding]::UTF8.GetBytes($d.SelectedPath)
+  $o = [Console]::OpenStandardOutput()
+  $o.Write($b, 0, $b.Length)
+  $o.Flush()
+}
+`
+
+export function pickFolderCommand() {
+  const enc = Buffer.from(PICK_FOLDER_PS, 'utf16le').toString('base64')
+  return {
+    file: 'powershell.exe',
+    args: ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', enc],
   }
 }
 
@@ -104,12 +146,16 @@ export function createHelper(ctx, config = {}, deps = {}) {
   const spawnFn = deps.spawn ?? spawn
   const ensure = deps.ensureRuntime ?? ensureRuntime
   const importer = deps.importer
-  const L = layout(homeDir(config, env))
-  const stopFile = join(L.data, 'dsh-stop.flag')
+  const importMcp = deps.importMcp                // 测试用：换掉剪映 MCP 客户端
+  const copy = deps.copyTree ?? copyTree
+  const L = resolveLayout(config, env)
+  const stopFileOf = () => join(L.data, 'dsh-stop.flag')
   const progress = deps.progress ?? new Progress(L.status)
   const state = {
     setup: { state: 'starting', text: '正在检查运行环境…', percent: null, error: '', detail: [], at: Date.now() },
     engine: { running: false, pid: 0, startedAt: 0, restarts: 0, lastExit: '' },
+    move: { state: 'idle', text: '', percent: null, error: '', from: '', to: '', at: 0 },
+    pick: { open: false, seq: 0, dir: '', cancelled: false, error: '' },
   }
   let abort = new AbortController()
   let rt = null
@@ -118,6 +164,9 @@ export function createHelper(ctx, config = {}, deps = {}) {
   let disposed = false
   let restarts = 0
   let booting = null
+  let mcp = null              // 挂上的剪映 MCP 工具
+  let moving = null           // 正在搬数据
+  let picking = null          // “选择文件夹”窗口开着
 
   const setSetup = (patch) => { Object.assign(state.setup, patch, { at: Date.now() }) }
   const status = (s = {}) => {
@@ -129,6 +178,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
   }
 
   const start = (r) => {
+    const stopFile = stopFileOf()
     try { fs.rmSync(stopFile, { force: true }) } catch { /* 没有就算了 */ }
     token = randomBytes(24).toString('hex')     // 设置页和软件说话的口令：每次启动换一个
     const cmd = engineCommand(r)
@@ -140,6 +190,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
       env: engineEnv(L, env, { AIW_DSH: '1', AIW_PARENT_PID: String(process.pid), AIW_STOP_FILE: stopFile, AIW_CONTROL_TOKEN: token }),
     })
     child = c
+    c._aiwStopFile = stopFile
     Object.assign(state.engine, { running: true, pid: c.pid || 0, startedAt: Date.now(), restarts })
     c.on('error', (e) => logError(L, `软件没启动起来：${e.message}`))
     c.on('exit', (code, signal) => {
@@ -159,6 +210,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
     const c = child
     if (!c) return done()
     c._aiwStopping = true
+    const stopFile = c._aiwStopFile || stopFileOf()
     try {
       fs.mkdirSync(dirname(stopFile), { recursive: true })
       fs.writeFileSync(stopFile, String(Date.now()))
@@ -171,29 +223,184 @@ export function createHelper(ctx, config = {}, deps = {}) {
 
   const boot = () => {
     if (booting) return booting
-    if (child) return Promise.resolve()          // 软件已经在运行了
+    if (child || moving) return Promise.resolve()          // 软件已经在运行了 / 正在搬数据（搬完自己会启动）
     booting = (async () => {
       setSetup({ state: 'working', text: '正在检查运行环境…', percent: null, error: '', detail: [] })
       try {
         rt = await ensure({ root: ROOT, config, env, signal: abort.signal, status })
+        rt.L = L                                   // 同一份位置信息：搬数据后软件、剪映工具都跟着用新位置
       } catch (e) {
         if (disposed || e?.name === 'AbortError') return progress.close()
         const detail = [].concat(e.tail || []).map(String).slice(-30)
         logError(L, `准备运行环境失败：${e.message}${detail.length ? `\n${detail.join('\n')}` : ''}`)
-        setSetup({ state: 'error', text: `没准备好：${e.message}`, error: e.message, detail, percent: null })
+        setSetup({ state: 'error', text: `没准备好：${e.message}`, error: e.message, detail, percent: null, code: e.code || '' })
         progress.fail(`没准备好：${e.message}`, `可以在 DeepSeek 的“设置 → AI也要刷抖音 → 运行环境”里重试；详细原因在 ${L.log}`)
         return
       }
       progress.done()
-      setSetup({ state: 'ready', text: '运行环境准备好了', percent: null, error: '', detail: [] })
+      setSetup({ state: 'ready', text: '运行环境准备好了', percent: null, error: '', detail: [], code: '' })
       if (disposed) return
       start(rt)
-      if (config.jianyingMcp !== false && !rt._mcpMounted) {
-        rt._mcpMounted = true
-        await mountJianying(ctx, rt, L, () => !disposed)
-      }
+      await mountMcp()
     })().finally(() => { booting = null })
     return booting
+  }
+
+  const mountMcp = async () => {
+    if (config.jianyingMcp === false || !rt || rt._mcpMounted) return
+    rt._mcpMounted = true
+    mcp = await mountJianying(ctx, rt, L, () => !disposed, importMcp)
+  }
+
+  // 卸下剪映 MCP 工具（它的服务也开着数据文件夹）；卸不下返回 false
+  const unmountMcp = async () => {
+    if (!mcp) return true
+    const f = mcp
+    try {
+      if (typeof f.dispose === 'function') await f.dispose()
+      else if (typeof f === 'function') await f()
+      else return false
+    } catch (e) {
+      logError(L, `卸下剪映 MCP 工具失败：${e.message}`)
+      return false
+    }
+    mcp = null
+    if (rt) rt._mcpMounted = false
+    return true
+  }
+
+  const dataInfo = () => ({
+    dir: L.data,
+    source: L.dataSource || 'default',
+    defaultDir: L.dataDefault || join(L.home, 'data'),
+    missing: missingReason(L.data, L.dataSource),
+    locked: L.dataSource === 'config',
+  })
+
+  const forbidden = () => [L.apps, L.venv, L.ownPythonDir, L.setup, ROOT, join(L.home, 'node_modules')]
+
+  const checkData = async (dir) => {
+    if (L.dataSource === 'config') return { ok: false, error: '数据位置写在插件配置的 dataDir 里了：要改请改 cordis.patch.yml' }
+    const miss = !!missingReason(L.data, L.dataSource)
+    const r = await checkTarget(dir, { L, current: L.data, currentMissing: miss, forbidden: forbidden(), env })
+    if (!r.ok) return r
+    const tips = []
+    if (r.existing) tips.push('那里已经有她的数据了：可以直接改用那份（现在这份不动）')
+    else if (miss) tips.push('现在的数据文件夹找不到了：只能换到一个新的空文件夹（相当于从头开始）')
+    else tips.push(`要复制 ${fmtBytes(r.needBytes)}${r.freeBytes === null ? '' : `，那里还有 ${fmtBytes(r.freeBytes)} 空间`}`)
+    return { ...r, tips }
+  }
+
+  const setMove = (patch) => { Object.assign(state.move, patch, { at: Date.now() }) }
+
+  // 搬数据：mode 'move' 复制过去再改用新位置；'switch' 直接改用那里已有的数据（或者现在的找不到了）
+  const moveData = async ({ dir, mode = 'move', deleteOld = false } = {}) => {
+    if (moving) return { ok: false, error: '正在搬，等它搬完' }
+    if (booting) return { ok: false, error: '运行环境还在准备，等准备好再搬' }
+    if (picking) return { ok: false, error: '先关掉“选择文件夹”窗口' }
+    const chk = await checkData(dir)
+    if (!chk.ok) return chk
+    if (mode === 'move' && !chk.canMove) return { ok: false, error: chk.existing ? '那里已经有她的数据了：选“改用那里的数据”，或者换个空文件夹' : '现在的数据找不到了，没法搬' }
+    if (mode === 'switch' && !chk.canSwitch) return { ok: false, error: '那里没有她的数据：选“搬过去”' }
+    if (mode !== 'move' && mode !== 'switch') return { ok: false, error: `不认识的方式：${mode}` }
+    const from = L.data
+    const to = chk.dir
+    setMove({ state: 'working', text: '正在让她先停下来（关好浏览器、存好登录状态）…', percent: null, error: '', from, to })
+    moving = (async () => {
+      const wasRunning = !!child
+      let createdTo = false
+      try {
+        await stopEngine()
+        if (disposed) throw new Error('插件已经停了')
+        const mcpOff = await unmountMcp()
+        if (mode === 'move') {
+          createdTo = !fs.existsSync(to)
+          setMove({ text: '正在复制…', percent: 0 })
+          const res = await copy(from, to, {
+            signal: abort.signal,
+            onProgress: (done, total) => setMove({ text: `正在复制… ${fmtBytes(done)} / ${fmtBytes(total)}`, percent: total ? Math.round((done / total) * 100) : 100 }),
+          })
+          markData(to)
+          setMove({ text: `复制好了（${res.files} 个文件，${fmtBytes(res.bytes)}），正在切换…`, percent: 100 })
+        }
+        if (samePath(to, L.dataDefault)) clearPointer(L.home)
+        else writePointer(L.home, to, { movedFrom: from })
+        L.data = to
+        L.log = join(to, 'logs', 'dsh-plugin.log')
+        L.dataSource = samePath(to, L.dataDefault) ? 'default' : 'custom'
+        let left = []
+        if (mode === 'move' && deleteOld) {
+          setMove({ text: '正在删掉原来的文件夹…' })
+          left = await removeTree(from)
+        }
+        let text = `搬好了：她的数据现在在 ${to}`
+        if (mode === 'switch') text = `改好了：现在用的是 ${to} 里的数据`
+        if (left.length) text += `。原来的文件夹有 ${left.length} 样东西被占用没删掉，可以以后手动删：${from}`
+        else if (mode === 'move' && !deleteOld) text += `。原来的文件夹还留着（${from}），确认没问题后可以手动删掉`
+        if (!mcpOff) text += '。DeepSeek 里的剪映工具要重启 DeepSeek 后才会用新位置'
+        setMove({ state: 'done', text, percent: null, error: '' })
+      } catch (e) {
+        logError(L, `搬数据失败：${e.message}`)
+        if (mode === 'move' && L.data === from) {
+          try { if (createdTo) fs.rmSync(to, { recursive: true, force: true }); else await removeTree(to, { keepDir: true }) } catch { /* 留着就留着 */ }
+        }
+        setMove({ state: 'error', text: `没搬成：${e.message}（还用原来的位置，数据没动）`, error: e.message, percent: null })
+      } finally {
+        if (!disposed) {
+          if (rt && (wasRunning || state.setup.state === 'ready')) {
+            restarts = 0
+            start(rt)
+            await mountMcp()
+          } else if (!rt) {
+            restarts = 0
+            moving = null
+            boot()
+          }
+        }
+        moving = null
+      }
+    })()
+    return { ok: true, data: { started: true, to } }
+  }
+
+  // “浏览…”：弹出选择文件夹的窗口。用户可能要选很久：等 15 秒还没选好就先返回 pending，
+  // 设置页再从 snapshot().pick 里等结果（远程调用通道不一定允许一直等）
+  const pickFolder = async (initial, waitMs = deps.pickWaitMs ?? 15000) => {
+    const pk = state.pick
+    if (!picking) {
+      pk.seq += 1
+      Object.assign(pk, { open: true, dir: '', cancelled: false, error: '' })
+      picking = new Promise((resolve) => {
+        const cmd = pickFolderCommand()
+        let out = Buffer.alloc(0)
+        let c
+        try {
+          c = spawnFn(cmd.file, cmd.args, {
+            windowsHide: false, detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+            env: { ...env, AIW_PICK_INIT: String(initial || L.data || '') },
+          })
+        } catch (e) {
+          resolve({ error: `打不开选择文件夹的窗口：${e.message}` })
+          return
+        }
+        c.stdout?.on('data', (b) => { out = Buffer.concat([out, Buffer.from(b)]) })
+        c.on('error', (e) => resolve({ error: `打不开选择文件夹的窗口：${e.message}` }))
+        c.on('exit', () => {
+          const dir = out.toString('utf8').trim()
+          resolve(dir ? { dir } : { cancelled: true })
+        })
+      }).then((r) => {
+        Object.assign(pk, { open: false, dir: r.dir || '', cancelled: !!r.cancelled, error: r.error || '' })
+        return r
+      }).finally(() => { picking = null })
+    }
+    const seq = pk.seq
+    let timer
+    const r = await Promise.race([picking, new Promise((res) => { timer = setTimeout(() => res(null), waitMs) })])
+    clearTimeout(timer)
+    if (!r) return { ok: true, data: { pending: true, seq } }
+    if (r.error) return { ok: false, error: r.error }
+    return { ok: true, data: r.dir ? { dir: r.dir, seq } : { dir: '', cancelled: true, seq } }
   }
 
   const openInExplorer = (arg) => {
@@ -210,13 +417,16 @@ export function createHelper(ctx, config = {}, deps = {}) {
     const out = {
       version: PKG_VERSION,
       home: L.home,
+      data: dataInfo(),
+      move: { ...state.move },
+      pick: { ...state.pick },
       setup: { ...state.setup, detail: [...state.setup.detail] },
       engine: { ...state.engine },
       control: false,
       state: null,
       error: '',
     }
-    if (child && token) {
+    if (child && token && !moving) {
       const r = await callEngine(L.data, token, 'get_state', [1], 8000)
       out.control = !r.offline
       if (r.ok) out.state = slimState(r.data)
@@ -229,6 +439,14 @@ export function createHelper(ctx, config = {}, deps = {}) {
   const invoke = async (action, payload) => {
     action = String(action || '')
     if (HOST_ACTIONS.has(action)) {
+      const p = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : (Array.isArray(payload) ? payload[0] || {} : {})
+      if (action === 'pick_folder') return pickFolder(p.initial)
+      if (action === 'check_data_dir') {
+        const r = await checkData(p.dir)
+        return r.ok ? { ok: true, data: r } : r
+      }
+      if (action === 'move_data') return moveData(p)
+      if (moving) return { ok: false, error: '正在搬数据，等搬完再试' }
       if (action === 'retry_setup') {
         if (booting) return { ok: true, data: 'busy' }
         if (child) return { ok: true, data: 'running' }
@@ -245,9 +463,11 @@ export function createHelper(ctx, config = {}, deps = {}) {
         return { ok: true, data: true }
       }
       if (action === 'open_home') return openInExplorer(L.home)
+      if (action === 'open_data') return openInExplorer(fs.existsSync(L.data) ? L.data : L.home)
       if (action === 'open_log') return fs.existsSync(L.log) ? openInExplorer(`/select,${L.log}`) : openInExplorer(L.home)
     }
     if (!ENGINE_ACTIONS.has(action)) return { ok: false, error: `不支持的操作：${action}` }
+    if (moving) return { ok: false, error: '正在搬数据，她先歇一会儿' }
     if (!child) return { ok: false, error: state.setup.state === 'ready' ? '软件没在运行，点“重新启动软件”试试' : '运行环境还没准备好' }
     const r = await callEngine(L.data, token, action, asArgs(payload), action === 'get_state' ? 8000 : 30000)
     const { offline, ...rest } = r
@@ -282,7 +502,11 @@ export function createHelper(ctx, config = {}, deps = {}) {
     abort.abort()
     progress.close()
     await stopEngine()
+    if (moving) { try { await moving } catch { /* 已经记过日志 */ } }
   }
 
-  return { L, state, boot, stop, snapshot, invoke, registerPanel, start, stopEngine, get child() { return child }, get token() { return token } }
+  return {
+    L, state, boot, stop, snapshot, invoke, registerPanel, start, stopEngine, moveData, checkData,
+    get child() { return child }, get token() { return token }, get moving() { return moving }, get mcp() { return mcp },
+  }
 }
