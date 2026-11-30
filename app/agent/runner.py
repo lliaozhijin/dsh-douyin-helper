@@ -806,10 +806,8 @@ class Agent(threading.Thread):
         know = self.learner.context(f"{v.get('desc') or ''} {topic}", topic)
         if know:
             mem_ctx = (mem_ctx + "\n\n" + know).strip()
+        # “@ 互关好友看视频”这个功能去掉了：评论里只会 @ 主人（她觉得主人也会喜欢的时候）
         friends = []
-        if (rules.get("at_friends_enabled", True) and self.budget.can("at_friends") and post_gate["ok"]
-                and "share" not in blocked):
-            friends = self.db.friends_for_at(max(1, _int(rules.get("at_friend_per_day"), 1)))[:8]
         if post_gate["ok"] and "share" not in blocked:
             # 主人排在最前面：她喜欢这个视频、照她对主人口味的了解主人也会喜欢，就在评论里 @ 主人来看
             at_owners = self._taste_pick(self._owners_for_at(rules), topic, tri["interest"], "nickname")

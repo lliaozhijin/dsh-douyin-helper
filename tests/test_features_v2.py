@@ -318,11 +318,13 @@ class RunnerV2Tests(unittest.TestCase):
 
 
 class WatchAtFriendTests(unittest.TestCase):
-    def test_at_friend_comment_posted_with_mention(self):
+    def test_at_friend_feature_removed(self):
+        """“@ 互关好友看视频”去掉了：就算以前勾了好友、保存的规则里还开着，也不再把好友交给模型去 @。"""
         from app.agent.runner import Agent
         db = make_db()
         db.save_friend("u1", {"nickname": "小明", "mutual": True})
         db.set_friend_choice("u1", True, "猫")
+        db.set_json("rules", {**db.get_json("rules", {}), "at_friends_enabled": True})
         agent = Agent(db)
         agent._want_run = True
         agent._sleep = lambda s: agent._want_run
@@ -331,7 +333,7 @@ class WatchAtFriendTests(unittest.TestCase):
         agent.brain.triage.return_value = {"interest": 9, "reason": "猫", "cost": 0.0}
         agent.brain.safety_check.return_value = (True, "", 0.0)
         agent.brain.decide.return_value = {"interest": 9, "like": False, "comment": "你家咪咪也这样吧",
-                                           "at_friend": {"uid": "u1", "nickname": "小明"}, "reason": "", "cost": 0.0}
+                                           "at_friend": None, "reason": "", "cost": 0.0}
         with mock.patch("app.agent.runner.Feed") as FeedCls:
             feed = FeedCls.return_value
             feed.read_current.return_value = {"video_id": "v9", "url": "u", "author": "a", "desc": "三只小猫",
@@ -340,12 +342,14 @@ class WatchAtFriendTests(unittest.TestCase):
             feed.comment.return_value = True
             feed.last_mention_ok = True
             agent._watch_one(mock.Mock(), db.rules())
-        feed.comment.assert_called_once_with("你家咪咪也这样吧", mention="小明", image=None)
-        self.assertEqual(db.usage()["at_friends"], 1)
-        self.assertEqual(db.friends_for_at(1), [])  # 今天已经 @ 过了
-        self.assertEqual(agent.brain.decide.call_args.kwargs["friends"][0]["nickname"], "小明")
-        row = db.query("SELECT comment FROM videos WHERE video_id='v9'")[0]
-        self.assertEqual(row["comment"], "@小明 你家咪咪也这样吧")
+        self.assertEqual(agent.brain.decide.call_args.kwargs["friends"], [])
+        feed.comment.assert_called_once_with("你家咪咪也这样吧", mention="", image=None)
+        self.assertEqual(db.usage()["at_friends"], 0)
+        from app.agent.budget import KIND_LABELS
+        self.assertNotIn("at_friends", KIND_LABELS, "仪表盘上不再有“@ 好友看视频”")
+        js = (Path(__file__).resolve().parents[1] / "web" / "js" / "app.js").read_text("utf-8")
+        self.assertNotIn("@ 互关好友看视频", js)
+        self.assertNotIn("function friendsSection", js)
 
 
 class PetTests(unittest.TestCase):

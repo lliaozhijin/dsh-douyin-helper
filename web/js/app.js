@@ -6,12 +6,25 @@
    不会因为窗口变窄而重新排版、换行或错位。窗口比例和设计稿不同时，多出来的部分留白居中。 */
 const DESIGN_W = 1360;
 const DESIGN_H = 860;
+/* DeepSeek Harness 插件版：每个页面是 DeepSeek 设置里的一个标签页（没有左边的菜单栏），
+   页面宽度跟着设置页走（最窄按 720 排版再等比缩小），高度不限、自己滚动 */
+const IN_DSH = document.documentElement.classList.contains("aiw-in-dsh");
+const DSH_MIN_W = 720;
+const DSH_MAX_W = 1120;
 
 function fitStage() {
   const w = window.innerWidth || DESIGN_W;
   const h = window.innerHeight || DESIGN_H;
-  const scale = Math.min(w / DESIGN_W, h / DESIGN_H);
   const root = document.documentElement;
+  if (IN_DSH) {
+    const stageW = Math.max(DSH_MIN_W, Math.min(DSH_MAX_W, w));
+    const scale = Math.min(1, w / stageW);
+    root.style.zoom = String(scale);
+    root.style.setProperty("--stage-w", `${stageW}px`);
+    root.style.setProperty("--stage-h", `${Math.floor(h / scale)}px`);
+    return;
+  }
+  const scale = Math.min(w / DESIGN_W, h / DESIGN_H);
   root.style.zoom = String(scale);
   // 缩放后，可用高度（按设计尺寸算）= 窗口高度 / 比例；宽度固定为设计宽度
   root.style.setProperty("--stage-h", `${Math.max(DESIGN_H, Math.floor(h / scale))}px`);
@@ -172,6 +185,9 @@ function renderSide() {
       ${ICON[k]}${label}${k === "inbox" && pending ? `<span class="badge">${pending}</span>` : ""}${k === "drafts" && (st.wishes || []).length ? `<span class="badge">${st.wishes.length}</span>` : ""}
     </button>`).join("");
   const logged = st.agent.logged_in;
+  if (IN_DSH && typeof window.__aiwOnBadges === "function") {
+    try { window.__aiwOnBadges({ inbox: pending, drafts: (st.wishes || []).length }); } catch (e) { /* 设置页已经关了 */ }
+  }
   $("#side").innerHTML = `
     <div class="brand">
       <div class="brand-logo" aria-hidden="true">${ICON.logo}</div>
@@ -223,7 +239,7 @@ function frameTiles(frames) {
 const DETAIL_KINDS = {
   comments: "她今天发的评论", comment_replies: "她今天回复别人的评论", comment_likes: "她今天赞过的评论",
   replies_at: "她今天回复的 @", replies_dm: "她今天回复的私信", likes: "她今天点赞的视频", collects: "她今天收藏的视频",
-  thread_replies: "她今天接着聊的评论", at_friends: "她今天 @ 好友的视频", publishes: "她今天发布的作品",
+  thread_replies: "她今天接着聊的评论", publishes: "她今天发布的作品",
 };
 
 function detailHTML(d) {
@@ -290,6 +306,8 @@ function renderDashboard() {
       <div><h1>仪表盘</h1><p>活跃时段 ${esc(st.rules_brief.active_start)}–${esc(st.rules_brief.active_end)}${nextInbox}</p></div>
       <div class="actions">
         <span class="pill big ${stateCls}">● ${esc(a.label)}</span>
+        ${IN_DSH ? `<span class="pill big ${a.logged_in ? "ok" : "warn"}">${a.logged_in ? "抖音已登录" : "抖音未登录"}</span>
+          ${a.logged_in ? `<button type="button" class="btn" data-act="logout">退出登录</button>` : `<button type="button" class="btn" data-act="login">扫码登录</button>`}` : ""}
         <button type="button" class="btn" data-act="check-inbox">立即检查 @ 和私信</button>
         ${a.running ? `<button type="button" class="btn btn-primary" data-act="pause">让她休息一下</button>`
                     : `<button type="button" class="btn btn-primary" data-act="start">开始刷视频</button>`}
@@ -1127,7 +1145,6 @@ function renderRules() {
           <div class="toggle-row"><label for="r-sframes">看分享的视频时截几帧给模型看</label><input id="r-sframes" type="number" min="0" max="12" class="input" style="max-width:120px" value="${r.share_frames ?? 6}"></div>
           <p class="hint">更长的视频，超过的部分快进着看。截的帧越多越准，也越费 token。</p>
         </section>
-        ${friendsSection(r)}
         ${ownersSection(r)}
         ${groupSection(r)}
       </div>
@@ -1164,9 +1181,9 @@ function collectRules() {
   return {
     limits: {
       ...Object.fromEntries(LIMITS.map(([k]) => [k, Number($("#l-" + k).value) || 0])),
-      at_friends: Number($("#r-atfday").value) || 0, publishes: Number($("#r-pubday").value) || 0,
+      publishes: Number($("#r-pubday").value) || 0,
     },
-    at_friends_enabled: $("#r-atf").checked, at_friend_per_day: Math.max(1, num("#r-atfper") || 1),
+    at_friends_enabled: false,
     publish_enabled: $("#r-pub").checked, publish_start: $("#r-pubs").value || "11:00", publish_end: $("#r-pube").value || "21:00",
     image_gen_provider: $("#r-igp").value, image_gen_model: $("#r-igm").value.trim(), image_gen_size: $("#r-igs").value.trim(),
     image_gen_price: Math.max(0, Number($("#r-igc").value) || 0), image_gen_auto: $("#r-iga").checked,
@@ -1393,36 +1410,6 @@ function cmdSection(r) {
 }
 
 /* @ 互关好友：下拉框只显示互关的好友，选中的人她才会 @ */
-function friendsSection(r) {
-  const fr = (S.friends && S.friends.friends) || [];
-  const fetch = (S.friends && S.friends.fetch) || {};
-  const chosen = fr.filter((f) => f.enabled);
-  const opts = fr.length ? fr.map((f) => `
-    <label class="fr-opt"><input type="checkbox" data-uid="${esc(f.uid)}" class="fr-check" ${f.enabled ? "checked" : ""}>
-      ${f.avatar ? `<img src="${esc(f.avatar)}" alt="" referrerpolicy="no-referrer">` : `<span class="letter">${esc((f.nickname || "?").slice(0, 1))}</span>`}
-      <span>${esc(f.nickname)}${f.douyin_id ? `<small>抖音号 ${esc(f.douyin_id)}</small>` : ""}</span></label>`).join("")
-    : `<p class="empty" style="margin:8px">${S.frLoading ? "正在从你的抖音主页读关注列表…" : "还没有互关好友名单，点“刷新互关好友名单”读一下"}</p>`;
-  const tags = chosen.map((f) => `
-    <div class="fr-tag"><b>${esc(f.nickname)}</b><input class="input fr-tags" data-uid="${esc(f.uid)}" placeholder="TA 喜欢看什么（选填，比如：猫、美食）" value="${esc(f.tags || "")}"></div>`).join("");
-  return `
-        <section class="card"><h2>${HEART}@ 互关好友看视频</h2>
-          <p class="hint">刷到好朋友会喜欢的视频时，她会在评论里 @ 好友、直接点评这个视频。只 @ 下面选中的互关好友。</p>
-          <label class="toggle-row"><span>允许她 @ 好友</span><input id="r-atf" type="checkbox" ${r.at_friends_enabled !== false ? "checked" : ""}></label>
-          <div class="toggle-row"><label for="r-atfday">每天最多 @ 几次</label><input id="r-atfday" type="number" min="0" class="input" style="max-width:120px" value="${r.limits.at_friends ?? 5}"></div>
-          <div class="toggle-row"><label for="r-atfper">同一个好友每天最多被 @ 几次</label><input id="r-atfper" type="number" min="1" class="input" style="max-width:120px" value="${r.at_friend_per_day ?? 1}"></div>
-          <div class="fr-select">
-            <button type="button" class="btn fr-toggle" data-act="fr-open" aria-expanded="${S.frOpen ? "true" : "false"}">选择可以 @ 的好友（已选 ${chosen.length} 人）▾</button>
-            ${S.frOpen ? `<div class="fr-panel" role="listbox" aria-label="互关好友">${opts}</div>` : ""}
-          </div>
-          ${tags ? `<div class="fr-tags-box">${tags}</div>` : ""}
-          <div class="actions">
-            <button type="button" class="btn btn-sm" data-act="fr-fetch" ${S.frLoading ? "disabled" : ""}>${S.frLoading ? "正在读取…" : "刷新互关好友名单"}</button>
-            <input id="fr-new" class="input" style="max-width:200px" placeholder="手动添加：好友的抖音昵称">
-            <button type="button" class="btn btn-sm" data-act="fr-add">+ 添加</button>
-          </div>
-          <p class="hint">${fetch.at ? `上次读取：${esc(fetch.at)}，互关 ${fetch.count || 0} 人${fetch.error ? `（${esc(fetch.error)}）` : ""}。` : "名单从你抖音主页的“关注”列表里读，只算互相关注的人。"}手动添加的好友请确认是互关的，否则 @ 时可能找不到这个人。</p>
-        </section>`;
-}
 
 /* 发作品：每天按心情想一想要不要发，写好草稿等你确认；配图可以是文字卡片、AI 生图、你上传的素材 */
 function publishSection(r) {
@@ -1673,6 +1660,26 @@ async function handleWishes(wishes) {
 
 /* ---------- 桌宠 ---------- */
 
+/* 她的成长：等级、经验条、阶段、累计做过的事（桌宠页） */
+function growthSection(g) {
+  if (!g || !g.level) return "";
+  const pct = Math.round((g.level_xp / 100) * 100);
+  const T = g.totals || {};
+  const tot = [["videos", "看过视频"], ["likes", "点赞"], ["comments", "评论"], ["collects", "收藏"], ["replies_dm", "回私信"], ["publishes", "发作品"]]
+    .map(([k, l]) => `<span class="pill neutral">${l} ${T[k] || 0}</span>`).join("");
+  const stages = (g.stages || []).map((st, i) => `<li class="${i < g.stage ? "done" : i === g.stage ? "now" : ""}"><b>${esc(st.name)}</b><small>${st.need} 经验</small></li>`).join("");
+  return `<section class="card growth"><h2>${HEART}她的成长</h2>
+    <div class="growth-head"><span class="growth-lv">Lv.${g.level}</span><div style="flex:1;min-width:0">
+      <b>${esc(g.stage_name)}</b><span class="hint" style="margin:0 0 0 8px">${esc(g.stage_desc || "")}</span>
+      <div class="xp-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${g.level_xp}" aria-label="这一级的经验"><span style="width:${pct}%"></span></div>
+      <small class="hint" style="margin:0">一共 ${g.xp} 经验 · 这一级 ${g.level_xp}/100${g.stage_next ? ` · 离下一个阶段还差 ${g.stage_next - g.xp}` : " · 已经是最高阶段啦"}</small></div></div>
+    <ol class="stage-list">${stages}</ol>
+    <div class="chips" style="gap:6px">${tot}<span class="pill neutral">活跃 ${g.active_days} 天</span><span class="pill neutral">确认学到 ${g.knowledge} 条</span><span class="pill neutral">找主人 ${g.owner_touches} 次</span></div>
+    <p class="hint" style="margin:0">经验只从她真的做过的事里算：看视频、互动、回消息、学到并确认的东西、和主人聊天……同一天最多算 300 经验。升级的时候桌宠会开心地转圈圈。</p>
+    <div class="actions"><button type="button" class="btn btn-sm btn-primary" data-act="growth-card">生成成长卡</button></div>
+  </section>`;
+}
+
 function renderPet() {
   const P = S.pet || {};
   const s = P.settings || {};
@@ -1745,12 +1752,12 @@ function renderSettings() {
       <div style="display:flex;gap:6px">${colors.map((c) => `<span style="width:36px;height:36px;border-radius:50%;background:${c};border:1px solid rgba(0,0,0,.1)"></span>`).join("")}</div>
       <b style="font-size:16px">${name}${theme === k ? "（使用中）" : ""}</b><span style="color:var(--muted)">${desc}</span></button>`;
   $("#main").innerHTML = `
-    <header class="page-head"><div><h1>设置</h1><p>外观主题、数据文件和调试工具</p></div></header>
-    <section class="card"><h2>${HEART}外观主题</h2>
+    <header class="page-head"><div><h1>设置</h1><p>${IN_DSH ? "数据文件和调试工具" : "外观主题、数据文件和调试工具"}</p></div></header>
+    ${IN_DSH ? "" : `<section class="card"><h2>${HEART}外观主题</h2>
       <div class="row">
         ${card("pink", "粉色 Q 版卡通", "默认主题：甜系配色、圆润卡片、Q 版小助手", ["#CF2E68", "#FFE4EE", "#F06292", "#FFF5F8"])}
         ${card("blue", "简约蓝白", "第一版主题：深色侧边栏、蓝色主色、清爽简洁", ["#2F5BEA", "#15171C", "#EEF2FF", "#F4F5F7"])}
-      </div></section>
+      </div></section>`}
     <section class="card"><h2>${HEART}数据</h2>
       <p style="margin:0">人设、看过的视频、消息记录都保存在安装目录的 data 文件夹（SQLite 数据库 app.db），整个文件夹复制走就是完整备份。卸载软件时不会删除它。</p>
       <div class="actions"><button type="button" class="btn" data-act="open-data">打开数据文件夹</button></div></section>
@@ -1806,6 +1813,9 @@ function storageCard(u) {
 /* ---------- 页面切换和刷新 ---------- */
 async function showPage(page) {
   S.page = page;
+  if (IN_DSH && typeof window.__aiwOnPage === "function") {
+    try { window.__aiwOnPage(page); } catch (e) { /* 设置页已经关了 */ }
+  }
   renderSide();
   if (page === "dashboard") renderDashboard();
   else if (page === "inbox") { await loadMessages(); renderInbox(); }
@@ -1825,7 +1835,8 @@ async function showPage(page) {
 }
 
 function applyTheme() {
-  document.documentElement.dataset.theme = (S.st && S.st.ui.theme) || "pink";
+  // 插件版跟着 DeepSeek Harness 自己的配色（浅色 / 深色都跟着变），没有粉色和蓝白主题；只有桌面版能选主题
+  document.documentElement.dataset.theme = IN_DSH ? "dsh" : (S.st && S.st.ui.theme) || "pink";
 }
 
 async function refresh() {
@@ -2596,9 +2607,12 @@ document.addEventListener("click", (e) => {
 
 async function init() {
   await refresh();
-  await showPage("dashboard");
+  await showPage((IN_DSH && window.__aiwStartPage) || "dashboard");
   setInterval(refresh, 3000);
 }
+
+/* DeepSeek 设置页的标签页切到哪一页，这里就显示哪一页 */
+if (IN_DSH) window.__aiwShowPage = (page) => { if (PAGES.some(([k]) => k === page) && page !== S.page) showPage(page); };
 
 if (window.pywebview && window.pywebview.api) init();
 else window.addEventListener("pywebviewready", init);

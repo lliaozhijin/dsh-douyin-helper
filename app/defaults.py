@@ -56,7 +56,7 @@ DEFAULT_RULES = {
     "share_watch_minutes": 3,      # 私信里别人分享的视频：最多完整看几分钟（更长的后面快进着看）
     "share_frames": 6,             # 看分享视频时在整段视频里截几帧给模型看
     # 刷到好朋友可能喜欢的视频时，@ 互关好友（只 @ 你在下拉框里选了的好友）
-    "at_friends_enabled": True,
+    "at_friends_enabled": False,   # “@ 互关好友看视频”已去掉（评论里只会 @ 主人）
     "at_friend_per_day": 1,        # 同一个好友每天最多被 @ 几次
     # 发作品：每天按心情决定想不想发，写好草稿后等你确认才发；一定会勾选“内容由AI生成”
     "publish_enabled": True,

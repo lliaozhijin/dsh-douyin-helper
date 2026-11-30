@@ -33,7 +33,6 @@ export function buildClient() {
   const body = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(html)
   if (!body) throw new Error('web/index.html 里没找到 <body>')
   const bodyHtml = body[1].replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').trim()
-  const theme = /<html[^>]*data-theme="([^"]*)"/i.exec(html)?.[1] || 'pink'
   // 卡通字体不跟着打包（1.5 MB）：面板打开后插件再单独给（见 settings.js 的 loadPanelFont），没有就用系统字体
   const panelCss = css.replace(/src:\s*local\("ZCOOL KuaiLe"\),\s*url\([^)]*\)\s*format\("truetype"\);/, 'src: local("ZCOOL KuaiLe");')
   if (panelCss === css) throw new Error('web/css/styles.css 里的卡通字体写法变了：改一下 tools/build_client.mjs')
@@ -42,7 +41,8 @@ export function buildClient() {
   app = replaceExactly(app, '"assets/mascot.svg"', 'PANEL_MASCOT', 1, 'web/js/app.js（默认头像）')
   if (!app.trimStart().startsWith('"use strict";')) throw new Error('web/js/app.js 第一行应该是 "use strict";')
 
-  const doc = `<!doctype html><html lang="zh-CN" data-theme="${theme}" class="aiw-in-dsh"><head><meta charset="utf-8">` +
+  // 插件版的界面跟着 DeepSeek 的配色（主题 dsh），不用桌面版的粉色 / 蓝白
+  const doc = `<!doctype html><html lang="zh-CN" data-theme="dsh" class="aiw-in-dsh"><head><meta charset="utf-8">` +
     `<style>${panelCss}</style></head><body>${bodyHtml}</body></html>`
   const hash = createHash('sha1').update(settings).update(html).update(css).update(app).update(svg).digest('hex').slice(0, 12)
   const generated = [

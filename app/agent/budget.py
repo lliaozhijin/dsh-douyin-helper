@@ -15,7 +15,6 @@ KIND_LABELS = {
     "comment_likes": "赞别人的评论",
     "comment_replies": "回复别人的评论",
     "thread_replies": "接着聊评论",
-    "at_friends": "@ 好友看视频",
     "publishes": "发布作品",
     "cost": "模型花费",
 }

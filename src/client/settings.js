@@ -23,7 +23,8 @@ const CSS = `
 .aiwd h2{margin:0;font-size:18px;font-weight:600;line-height:26px}
 .aiwd h3{margin:0;font-size:14px;font-weight:500;line-height:20px}
 .aiwd-intro{margin:0;color:var(--dsw-alias-label-tertiary)}
-.aiwd-tabs{border-bottom:.5px solid var(--dsw-alias-border-l2);display:flex;gap:22px;align-items:flex-end;margin-top:2px}
+.aiwd-tabs{border-bottom:.5px solid var(--dsw-alias-border-l2);display:flex;flex-wrap:wrap;column-gap:20px;align-items:flex-end;margin-top:2px}
+.aiwd-badge{display:inline-block;margin-left:4px;min-width:16px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-state-error-primary,#e5484d);color:#fff;font-size:11px;line-height:16px;text-align:center}
 .aiwd-tab{color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;background:0 0;border:0;padding:7px 1px 9px;position:relative}
 .aiwd-tab[data-active=true]{color:var(--dsw-alias-label-primary)}
 .aiwd-tab[data-active=true]:after{background:var(--dsw-alias-label-primary);content:"";border-radius:2px 2px 0 0;height:2px;position:absolute;bottom:-1px;left:0;right:0}
@@ -81,11 +82,8 @@ const CSS = `
 .aiwd-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer}
 .aiwd-notes{margin:0;padding-left:20px;font-size:12px;line-height:1.7;color:var(--dsw-alias-label-tertiary)}
 .aiwd-env{max-width:760px;display:flex;flex-direction:column;gap:12px}
-.aiwd-frame-wrap{position:relative;display:flex;flex-direction:column;gap:6px}
-.aiwd-frame{display:block;width:100%;height:min(74vh,860px);min-height:520px;border:.5px solid var(--dsw-alias-border-l2);border-radius:12px;background:#FFF5F8}
-.aiwd-frame-wrap[data-big=true]{position:fixed;inset:12px;z-index:2147483000;background:var(--dsw-alias-bg-layer-1,#fff);border-radius:14px;padding:8px;box-shadow:0 12px 48px rgba(0,0,0,.28)}
-.aiwd-frame-wrap[data-big=true] .aiwd-frame{height:100%;min-height:0;flex:1}
-.aiwd-frame-bar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.aiwd-frame{display:block;width:100%;height:max(520px,calc(100vh - 250px));border:.5px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff)}
+.aiwd-frame[hidden]{display:none}
 .aiwd-author{margin:4px 0 0;font-size:12px;color:var(--dsw-alias-label-tertiary);text-align:center}
 `;
 
@@ -578,8 +576,79 @@ async function loadPanelFont(api, win, doc) {
   } catch (e) { /* 没有卡通字体就用系统字体，不影响使用 */ }
 }
 
-// 把完整面板装进 iframe。返回 { dispose }：关掉设置页时停掉它所有的定时刷新
-function mountPanel(frame, api) {
+// ---------- 跟着 DeepSeek 的配色 ----------
+// 插件版的页面不用桌面版的粉色 / 蓝白主题：把 DeepSeek 页面上的配色变量（--dsw-*）和字体原样抄进 iframe，
+// 页面里的样式（主题 dsh）全用这些变量；DeepSeek 换浅色 / 深色时跟着重新抄一遍。
+const DSW_VARS = [
+  "--dsw-alias-bg-layer-1", "--dsw-alias-bg-module-platform", "--dsw-alias-interactive-bg-hover",
+  "--dsw-alias-border-l2", "--dsw-alias-border-l3", "--dsw-alias-border-l4",
+  "--dsw-alias-label-primary", "--dsw-alias-label-secondary", "--dsw-alias-label-tertiary", "--dsw-alias-label-primary-foreground",
+  "--dsw-alias-button-primary-fill", "--dsw-alias-button-primary-hover", "--dsw-alias-brand-primary",
+  "--dsw-alias-state-error-primary", "--dsw-alias-state-success-primary", "--dsw-alias-state-warning-primary",
+  "--dsw-radius-sm", "--dsw-radius-md", "--dsw-radius-lg",
+];
+
+function luminance(color) {
+  const m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(color || "");
+  if (!m) return 1;
+  return (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
+}
+
+// 从 DeepSeek 的页面读配色，写到 iframe 的根元素上
+function copyTheme(frame, doc) {
+  const hostWin = frame.ownerDocument && frame.ownerDocument.defaultView;
+  const root = doc && doc.documentElement;
+  if (!hostWin || !root) return;
+  const cs = hostWin.getComputedStyle(frame.parentElement || frame);
+  const names = new Set(DSW_VARS);
+  for (let i = 0; i < cs.length; i += 1) if (String(cs[i]).startsWith("--dsw-")) names.add(cs[i]);
+  names.forEach((n) => {
+    const v = cs.getPropertyValue(n).trim();
+    if (v) root.style.setProperty(n, v); else root.style.removeProperty(n);
+  });
+  if (cs.fontFamily) root.style.setProperty("--dsh-font", cs.fontFamily);
+  // 深色模式：底色很暗时，提示色用半透明的底（浅色模式用默认的浅色底）
+  const probe = frame.ownerDocument.createElement("span");
+  probe.style.cssText = "position:absolute;visibility:hidden;color:var(--dsw-alias-bg-layer-1,#fff)";
+  (frame.parentElement || frame.ownerDocument.body).appendChild(probe);
+  const dark = luminance(hostWin.getComputedStyle(probe).color) < 0.4;
+  probe.remove();
+  root.style.setProperty("--dsh-scheme", dark ? "dark" : "light");
+  const tints = dark
+    ? { "--dsh-ok-bg": "rgba(46,160,67,.18)", "--dsh-warn-bg": "rgba(210,153,34,.18)", "--dsh-bad-bg": "rgba(229,72,77,.18)" }
+    : { "--dsh-ok-bg": "#E7F6EC", "--dsh-warn-bg": "#FDF3E1", "--dsh-bad-bg": "#FDECEC" };
+  Object.keys(tints).forEach((k) => root.style.setProperty(k, tints[k]));
+}
+
+// DeepSeek 换主题（根元素 / body 的 class、style、data-* 变了，或者系统浅色 / 深色变了）：重新抄配色。返回取消监听的函数
+function watchTheme(frame, doc) {
+  const hostDoc = frame.ownerDocument;
+  const hostWin = hostDoc && hostDoc.defaultView;
+  if (!hostWin) return () => {};
+  let pending = 0;
+  const again = () => {
+    hostWin.clearTimeout(pending);
+    pending = hostWin.setTimeout(() => { try { copyTheme(frame, doc); } catch (e) { /* 设置页已经关了 */ } }, 50);
+  };
+  const obs = typeof hostWin.MutationObserver === "function" ? new hostWin.MutationObserver(again) : null;
+  if (obs) {
+    obs.observe(hostDoc.documentElement, { attributes: true });
+    if (hostDoc.body) obs.observe(hostDoc.body, { attributes: true });
+  }
+  const mq = hostWin.matchMedia ? hostWin.matchMedia("(prefers-color-scheme: dark)") : null;
+  if (mq && mq.addEventListener) mq.addEventListener("change", again);
+  return () => {
+    hostWin.clearTimeout(pending);
+    if (obs) obs.disconnect();
+    if (mq && mq.removeEventListener) mq.removeEventListener("change", again);
+  };
+}
+
+// 把控制面板的页面装进 iframe（只有页面内容，没有左边的菜单栏：每个页面是设置里的一个标签页）。
+// hooks：startPage 先显示哪一页；onPage(页面) 面板里自己跳了页（比如点了“去看看”）；onBadges({inbox, drafts}) 标签上的小红点数字。
+// 返回 { showPage(页面), dispose }：dispose 在关掉设置页时停掉它所有的定时刷新
+function mountPanel(frame, api, hooks) {
+  hooks = hooks || {};
   let closed = false;
   const timers = new Set();
   const intervals = new Set();
@@ -603,10 +672,18 @@ function mountPanel(frame, api) {
   doc.open();
   doc.write(PANEL_DOC);
   doc.close();
+  let unwatch = () => {};
+  try {
+    copyTheme(frame, doc);
+    unwatch = watchTheme(frame, doc);
+  } catch (e) { /* 读不到 DeepSeek 的配色：用和 DeepSeek 浅色界面一样的中性色 */ }
   const bridge = panelBridge(api, () => closed);
   win.pywebview = {
     api: new Proxy({}, { get: (_t, name) => (typeof name === "string" ? (...args) => bridge(name, args) : undefined) }),
   };
+  win.__aiwStartPage = hooks.startPage || "dashboard";
+  win.__aiwOnPage = (page) => { if (!closed && hooks.onPage) hooks.onPage(page); };
+  win.__aiwOnBadges = (b) => { if (!closed && hooks.onBadges) hooks.onBadges(b); };
   try {
     runPanel(win, doc, T.setTimeout, T.setInterval, T.clearTimeout, T.clearInterval);
   } catch (e) {
@@ -614,8 +691,12 @@ function mountPanel(frame, api) {
   }
   loadPanelFont(api, win, doc);
   return {
+    showPage(page) {
+      if (!closed && typeof win.__aiwShowPage === "function") win.__aiwShowPage(page);
+    },
     dispose() {
       closed = true;
+      unwatch();
       timers.forEach((id) => clearTimeout(id));
       intervals.forEach((id) => clearInterval(id));
       timers.clear();
@@ -624,26 +705,38 @@ function mountPanel(frame, api) {
   };
 }
 
-function FullPanel(p) {
+// 控制面板的页面（一个 iframe，切标签页时只换页面、不重新加载；切到“运行环境”时先藏起来）
+function PagePanel(p) {
   const ref = useRef(null);
-  const [big, setBig] = useState(false);
+  const handle = useRef(null);
+  const cb = useRef(p);
+  cb.current = p;
   useEffect(() => {
     if (!ref.current) return undefined;
-    const handle = mountPanel(ref.current, p.api);
-    return () => handle.dispose();
+    handle.current = mountPanel(ref.current, p.api, {
+      startPage: p.page,
+      onPage: (page) => cb.current.onPage && cb.current.onPage(page),
+      onBadges: (b) => cb.current.onBadges && cb.current.onBadges(b),
+    });
+    return () => { handle.current.dispose(); handle.current = null; };
   }, []);
-  return h("div", { className: "aiwd-frame-wrap", "data-big": big ? "true" : undefined },
-    h("div", { className: "aiwd-frame-bar" },
-      h("span", { className: "aiwd-hint" }, "完整控制面板：和单独窗口里的一模一样，改了马上生效。字太小可以点“放大”。"),
-      h(Button, { small: true, onClick: () => setBig(!big) }, big ? "缩小" : "放大")),
-    h("iframe", { ref, className: "aiwd-frame", title: TITLE + " 控制面板" }));
+  useEffect(() => {
+    if (handle.current && !p.hidden) handle.current.showPage(p.page);
+  }, [p.page, p.hidden]);
+  return h("iframe", { ref, className: "aiwd-frame", title: TITLE + " · " + (PAGE_LABEL[p.page] || ""), hidden: p.hidden || undefined });
 }
 
 // ---------- 整页 ----------
 
-const TABS = [["panel", "控制面板"], ["env", "运行环境"]];
+// 标签页：控制面板左边菜单栏的每一项各是一个标签页（和单独窗口里的页面一样），最后是插件自己的“运行环境”
+const PAGE_TABS = [
+  ["dashboard", "仪表盘"], ["history", "历史记录"], ["inbox", "消息中心"], ["memory", "记忆"], ["drafts", "作品"],
+  ["persona", "人设"], ["pet", "桌宠"], ["models", "模型与 API Key"], ["rules", "规则与预算"], ["tools", "其他功能"], ["settings", "设置"],
+];
+const TABS = PAGE_TABS.concat([["env", "运行环境"]]);
+const PAGE_LABEL = Object.fromEntries(PAGE_TABS);
 
-// 软件还没跑起来时，“控制面板”页签上显示的：在准备运行环境 / 在搬数据 / 软件没开 / 正在启动
+// 软件还没跑起来时，页面标签页上显示的：在准备运行环境 / 在搬数据 / 软件没开 / 正在启动
 function EngineGate(p) {
   const snap = p.snap;
   const setup = snap.setup || {};
@@ -663,12 +756,14 @@ function EngineGate(p) {
   }
   return h("div", { className: "aiwd-card" },
     h("h3", null, "软件正在启动…"),
-    h("p", { className: "aiwd-hint" }, snap.error || "过几秒完整的控制面板就会出现在这里。"));
+    h("p", { className: "aiwd-hint" }, snap.error || "过几秒她的数据就会出现在这里。"));
 }
 
 function makeSection(api) {
   return function DouyinHelperSection() {
-    const [tab, setTab] = useState("panel");
+    const [tab, setTab] = useState("dashboard");
+    const [page, setPage] = useState("dashboard");      // 面板现在显示的页面（切到“运行环境”时还记着）
+    const [badges, setBadges] = useState({});
     const [snap, setSnap] = useState(null);
     const [loadErr, setLoadErr] = useState("");
     const [busy, setBusy] = useState("");
@@ -687,7 +782,7 @@ function makeSection(api) {
           const s = await api.snapshot();
           if (alive) { setSnap(s); setLoadErr(""); }
           const ready = !!(s && s.engine && s.engine.running && s.state);
-          wait = s && s.move && s.move.state === "working" ? POLL_FAST_MS : ready && tabRef.current === "panel" ? POLL_PANEL_MS : POLL_MS;
+          wait = s && s.move && s.move.state === "working" ? POLL_FAST_MS : ready && tabRef.current !== "env" ? POLL_PANEL_MS : POLL_MS;
         } catch (e) {
           if (alive) setLoadErr(errText(e));
         }
@@ -725,22 +820,33 @@ function makeSection(api) {
     const moving = !!(snap && snap.move && snap.move.state === "working");
     const ready = !!(snap && snap.engine && snap.engine.running && snap.state) && !moving;
     const goEnv = () => setTab("env");
+    const onTab = (k) => {
+      setTab(k);
+      if (k !== "env") setPage(k);
+    };
+    const onPanelPage = (k) => {                       // 面板里自己跳了页（“去看看”“去配置”……）：标签跟着走
+      if (!PAGE_LABEL[k]) return;
+      setPage(k);
+      if (tabRef.current !== "env") setTab(k);
+    };
+    const onEnv = tab === "env";
     let body;
     if (!snap) body = loadErr ? h("div", { className: "aiwd-warn" }, h("span", null, loadErr)) : h("p", { className: "aiwd-hint" }, "正在读取…");
-    else if (tab === "env") body = h("div", { className: "aiwd-env" }, h(Env, { snap, api, act, busy: !!busy, refresh: () => setTick((t) => t + 1) }));
     else body = h(React.Fragment, null,
-      h(UpdateBanner, { snap, goEnv }),
-      ready ? h(FullPanel, { api }) : h(EngineGate, { snap, act, busy: !!busy, goEnv }));
+      onEnv ? h("div", { className: "aiwd-env" }, h(Env, { snap, api, act, busy: !!busy, refresh: () => setTick((t) => t + 1) }))
+        : h(UpdateBanner, { snap, goEnv }),
+      ready ? h(PagePanel, { api, page, hidden: onEnv, onPage: onPanelPage, onBadges: setBadges })
+        : onEnv ? null : h(EngineGate, { snap, act, busy: !!busy, goEnv }));
 
     return h("div", { className: "aiwd" },
       h("h2", null, TITLE),
-      h("p", { className: "aiwd-intro" }, "刷抖音的她：完整的控制面板就在这里，所有设置都能直接改，不用再开单独的窗口。"),
+      h("p", { className: "aiwd-intro" }, "刷抖音的她：她在做什么、消息、记忆、作品和所有设置都在下面的标签页里，直接在这里看、直接在这里改。"),
       h("div", { className: "aiwd-tabs", role: "tablist", "aria-label": TITLE },
         TABS.map((t) => h("button", {
           key: t[0], type: "button", role: "tab", className: "aiwd-tab",
           "aria-selected": tab === t[0], "data-active": tab === t[0] ? "true" : undefined,
-          onClick: () => setTab(t[0]),
-        }, t[1]))),
+          onClick: () => onTab(t[0]),
+        }, t[1], badges[t[0]] ? h("span", { className: "aiwd-badge" }, String(badges[t[0]])) : null))),
       note ? h("div", { className: "aiwd-note", "data-kind": note.kind, role: "status" }, note.text) : null,
       snap && loadErr ? h("div", { className: "aiwd-warn" }, h("span", null, "刷新失败：" + loadErr)) : null,
       h("div", { className: "aiwd-panel" }, body),
@@ -776,4 +882,4 @@ function apply(ctx) {
   }, SectionIcon));
 }
 
-exports.apply=apply;exports.inject=inject;exports.__test={makeApi,makeSection,EngineGate,FullPanel,mountPanel,panelBridge,PICKERS,Env,DataCard,UpdateCard,UpdateBanner,failText,SetupCard,SectionIcon,remoteMessage};return module.exports}});
+exports.apply=apply;exports.inject=inject;exports.__test={makeApi,makeSection,EngineGate,PagePanel, PAGE_TABS,mountPanel,panelBridge,PICKERS,Env,DataCard,UpdateCard,UpdateBanner,failText,SetupCard,SectionIcon,remoteMessage};return module.exports}});

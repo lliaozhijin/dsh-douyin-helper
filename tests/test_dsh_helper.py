@@ -873,6 +873,16 @@ class PluginShellTests(unittest.TestCase):
                            cwd=ROOT, capture_output=True, text=True, timeout=300, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stdout[-4000:] + r.stderr[-2000:])
 
+    def test_panel_helpers_used_in_pages_exist(self):
+        """控制面板页面里用到的画块函数（${xxx(...)}）都要有定义：少一个，那一页就打不开（以前桌宠页少了 growthSection）。"""
+        import re
+        src = (ROOT / "web" / "js" / "app.js").read_text("utf-8")
+        used = set(re.findall(r"\$\{\s*([a-z][A-Za-z0-9_]*)\(", src))
+        defined = set(re.findall(r"function\s+([A-Za-z0-9_]+)\s*\(", src)) | set(
+            re.findall(r"(?:const|let|var)\s+([A-Za-z0-9_]+)\s*=", src))
+        self.assertEqual(sorted(used - defined), [])
+        self.assertIn("growthSection", defined)
+
     @unittest.skipUnless(shutil.which("node"), "没有 node")
     def test_settings_page_is_built_from_web(self):
         """设置页里嵌的完整控制面板是从 web/ 生成进 lib/client.js 的：改了界面要 npm run build，不然用户看到旧界面。"""

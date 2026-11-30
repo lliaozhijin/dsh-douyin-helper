@@ -105,7 +105,61 @@
   --title-color: #16181D;
   --title-weight: 700;
 }
+/* DeepSeek Harness 插件版：跟着 DeepSeek 自己的配色（--dsw-* 由插件从 DeepSeek 的页面上抄过来，深色模式也跟着变）；
+   没抄到时用和 DeepSeek 浅色界面一样的中性色 */
+[data-theme="dsh"] {
+  color-scheme: var(--dsh-scheme, light);
+  --bg: var(--dsw-alias-bg-layer-1, #FFFFFF);
+  --side: var(--dsw-alias-bg-module-platform, #F5F6F7);
+  --side-title: var(--dsw-alias-label-primary, #1F2329);
+  --side-text: var(--dsw-alias-label-primary, #1F2329);
+  --side-muted: var(--dsw-alias-label-tertiary, #8A8F99);
+  --side-active-bg: var(--dsw-alias-interactive-bg-hover, #ECEEF1);
+  --side-active-text: var(--dsw-alias-label-primary, #1F2329);
+  --side-active-border: transparent;
+  --side-card: var(--dsw-alias-bg-layer-1, #FFFFFF);
+  --side-card-text: var(--dsw-alias-label-primary, #1F2329);
+  --side-btn-bg: transparent;
+  --side-btn-text: var(--dsw-alias-label-primary, #1F2329);
+  --brand: var(--dsw-alias-button-primary-fill, #1F2329);
+  --brand-dark: var(--dsw-alias-button-primary-hover, #3A3F47);
+  --on-brand: var(--dsw-alias-label-primary-foreground, #FFFFFF);
+  --tint: var(--dsw-alias-bg-module-platform, #F5F6F7);
+  --tint-border: var(--dsw-alias-border-l2, #E3E5E8);
+  --card: var(--dsw-alias-bg-layer-1, #FFFFFF);
+  --card-border: var(--dsw-alias-border-l2, #E3E5E8);
+  --text: var(--dsw-alias-label-primary, #1F2329);
+  --sub: var(--dsw-alias-label-secondary, #4E5563);
+  --muted: var(--dsw-alias-label-tertiary, #8A8F99);
+  --divider: var(--dsw-alias-border-l2, #E3E5E8);
+  --track: var(--dsw-alias-bg-module-platform, #F0F1F3);
+  --bar: var(--dsw-alias-brand-primary, #4D6BFE);
+  --bar-cost: var(--dsw-alias-state-warning-primary, #D97706);
+  --input-bg: var(--dsw-alias-bg-layer-1, #FFFFFF);
+  --placeholder: var(--dsw-alias-bg-module-platform, #F0F1F3);
+  --bubble-them: var(--dsw-alias-bg-module-platform, #F5F6F7);
+  --bubble-me: var(--dsw-alias-interactive-bg-hover, #E8EAEE);
+  --bubble-me-text: var(--dsw-alias-label-primary, #1F2329);
+  --ok-bg: var(--dsh-ok-bg, #E7F6EC); --ok-text: var(--dsw-alias-state-success-primary, #1A7F37);
+  --warn-bg: var(--dsh-warn-bg, #FDF3E1); --warn-text: var(--dsw-alias-state-warning-primary, #9A5B00);
+  --bad-bg: var(--dsh-bad-bg, #FDECEC); --bad-text: var(--dsw-alias-state-error-primary, #E5484D);
+  --neutral-bg: var(--dsw-alias-bg-module-platform, #F5F6F7); --neutral-text: var(--dsw-alias-label-secondary, #4E5563);
+  --r-card: var(--dsw-radius-lg, 12px);
+  --r-btn: var(--dsw-radius-sm, 8px);
+  --r-input: var(--dsw-radius-sm, 8px);
+  --bw: 1px;
+  --shadow-card: none;
+  --shadow-btn: none;
+  --shadow-side: none;
+  --divider-style: solid;
+  --font-title: var(--dsh-font, "Microsoft YaHei UI", "PingFang SC", sans-serif);
+  --title-color: var(--dsw-alias-label-primary, #1F2329);
+  --title-weight: 600;
+}
+[data-theme="dsh"] body { font-family: var(--dsh-font, "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif); font-size: 13px; }
+[data-theme="dsh"] .page-head h1 { font-size: 20px; }
 [data-theme="blue"] .heart, [data-theme="blue"] .cute-only { display: none !important; }
+[data-theme="dsh"] .heart, [data-theme="dsh"] .cute-only { display: none !important; }
 [data-theme="pink"] .blue-only { display: none !important; }
 
 /* ========== 基础 ========== */
@@ -646,3 +700,32 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; accent-
 .stat-grid .stat { border: var(--bw) solid var(--divider); border-radius: var(--r-input); padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
 .stat-grid .stat b { font-size: 18px; }
 .stat-grid .stat small { color: var(--muted); font-size: 12px; }
+
+/* ========== DeepSeek Harness 插件版：每个页面是设置里的一个标签页 ========== */
+.aiw-in-dsh body { background: var(--bg); }
+.aiw-in-dsh .app { width: var(--stage-w, 1120px); }
+.aiw-in-dsh .side { display: none; }
+.aiw-in-dsh .main { padding: 20px 22px 40px; }
+
+/* 插件版（跟着 DeepSeek 的配色）：和简约蓝白一样走扁平、细边框的样式 */
+[data-theme="dsh"] .pill { border-radius: 6px; }
+[data-theme="dsh"] .btn { border-color: var(--dsw-alias-border-l3, #D5D8DD); color: var(--text); }
+[data-theme="dsh"] .btn-primary { color: var(--on-brand); border-color: transparent; }
+[data-theme="dsh"] .input { border-color: var(--dsw-alias-border-l3, #D5D8DD); }
+[data-theme="dsh"] .tile { border-radius: 12px; }
+[data-theme="dsh"] .tabs button { border-color: var(--dsw-alias-border-l3, #D5D8DD); }
+[data-theme="dsh"] .msg-item { border-radius: 8px; }
+[data-theme="dsh"] .u-card { border-radius: 10px; }
+[data-theme="dsh"] .chat .them .bubble { border-radius: 4px 12px 12px 12px; }
+[data-theme="dsh"] .chat .me .bubble { border-radius: 12px 4px 12px 12px; }
+[data-theme="dsh"] .modal-backdrop { background: rgba(0, 0, 0, 0.4); }
+[data-theme="dsh"] .dt { border-radius: 10px; background: var(--tint); }
+[data-theme="dsh"] .prov { border-radius: 8px; }
+[data-theme="dsh"] .mood-card { border-radius: 12px; }
+[data-theme="dsh"] .list-row, [data-theme="dsh"] .talk-turn { border-radius: 8px; }
+[data-theme="dsh"] .pet-grid { background: var(--tint); }
+[data-theme="dsh"] .toast { background: var(--dsw-alias-label-primary, #1F2329); color: var(--dsw-alias-label-primary-foreground, #fff); }
+[data-theme="dsh"] .toast.err { background: var(--bad-text); color: #fff; }
+[data-theme="dsh"] .mood-card { border: 1px solid var(--card-border); box-shadow: none; }
+[data-theme="dsh"] .mood-name { color: var(--text); font-size: 18px; }
+[data-theme="dsh"] .mood-bar i { background: var(--bar); }
