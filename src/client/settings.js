@@ -23,7 +23,14 @@ const CSS = `
 .aiwd h2{margin:0;font-size:18px;font-weight:600;line-height:26px}
 .aiwd h3{margin:0;font-size:14px;font-weight:500;line-height:20px}
 .aiwd-intro{margin:0;color:var(--dsw-alias-label-tertiary)}
-.aiwd-tabs{border-bottom:.5px solid var(--dsw-alias-border-l2);display:flex;flex-wrap:wrap;column-gap:20px;align-items:flex-end;margin-top:2px}
+.aiwd-tabs-wrap{position:relative;border-bottom:.5px solid var(--dsw-alias-border-l2);margin-top:2px}
+.aiwd-tabs{display:flex;flex-wrap:nowrap;column-gap:18px;align-items:flex-end;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-behavior:smooth;overscroll-behavior-x:contain}
+.aiwd-tabs::-webkit-scrollbar{display:none}
+.aiwd-tabs-wrap[data-fade-l=true]{--fl:28px}.aiwd-tabs-wrap[data-fade-r=true]{--fr:28px}
+.aiwd-tabs{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 var(--fl,0px),#000 calc(100% - var(--fr,0px)),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 var(--fl,0px),#000 calc(100% - var(--fr,0px)),transparent 100%)}
+.aiwd-tab-sep{flex:none;align-self:center;width:.5px;height:14px;background:var(--dsw-alias-border-l3);margin:0 -4px}
+.aiwd-tab{flex:none;white-space:nowrap;transition:color .15s}
+.aiwd-tab:hover{color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary))}
 .aiwd-badge{display:inline-block;margin-left:4px;min-width:16px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-state-error-primary,#e5484d);color:#fff;font-size:11px;line-height:16px;text-align:center}
 .aiwd-tab{color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;background:0 0;border:0;padding:7px 1px 9px;position:relative}
 .aiwd-tab[data-active=true]{color:var(--dsw-alias-label-primary)}
@@ -82,7 +89,7 @@ const CSS = `
 .aiwd-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer}
 .aiwd-notes{margin:0;padding-left:20px;font-size:12px;line-height:1.7;color:var(--dsw-alias-label-tertiary)}
 .aiwd-env{max-width:760px;display:flex;flex-direction:column;gap:12px}
-.aiwd-frame{display:block;width:100%;height:max(520px,calc(100vh - 250px));border:.5px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1,#fff)}
+.aiwd-frame{display:block;width:100%;height:max(520px,calc(100vh - 240px));border:0;background:transparent;color-scheme:normal}
 .aiwd-frame[hidden]{display:none}
 .aiwd-author{margin:4px 0 0;font-size:12px;color:var(--dsw-alias-label-tertiary);text-align:center}
 `;
@@ -614,6 +621,7 @@ function copyTheme(frame, doc) {
   const dark = luminance(hostWin.getComputedStyle(probe).color) < 0.4;
   probe.remove();
   root.style.setProperty("--dsh-scheme", dark ? "dark" : "light");
+  frame.style.colorScheme = dark ? "dark" : "light";   // 和页面里的一致：iframe 才是透明的，透出 DeepSeek 的底色
   const tints = dark
     ? { "--dsh-ok-bg": "rgba(46,160,67,.18)", "--dsh-warn-bg": "rgba(210,153,34,.18)", "--dsh-bad-bg": "rgba(229,72,77,.18)" }
     : { "--dsh-ok-bg": "#E7F6EC", "--dsh-warn-bg": "#FDF3E1", "--dsh-bad-bg": "#FDECEC" };
@@ -734,7 +742,59 @@ const PAGE_TABS = [
   ["persona", "人设"], ["pet", "桌宠"], ["models", "模型与 API Key"], ["rules", "规则与预算"], ["tools", "其他功能"], ["settings", "设置"],
 ];
 const TABS = PAGE_TABS.concat([["env", "运行环境"]]);
+// 标签分三组，中间用细竖线隔开：她在做什么（看数据）｜她是怎样的、怎么做（改设置）｜插件自己
+const TAB_GROUP_START = new Set(["persona", "env"]);
 const PAGE_LABEL = Object.fromEntries(PAGE_TABS);
+
+// 标签栏：一行放不下时左右滑动（滚轮也能横着滑），两头渐隐提示还有；切到的标签自动滚进视野
+function TabBar(p) {
+  const wrap = useRef(null);
+  const bar = useRef(null);
+  const [fade, setFade] = useState({ l: false, r: false });
+  const measure = () => {
+    const el = bar.current;
+    if (!el) return;
+    const l = el.scrollLeft > 2;
+    const r = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setFade((f) => (f.l === l && f.r === r ? f : { l, r }));
+  };
+  useEffect(() => {
+    const el = bar.current;
+    if (!el) return undefined;
+    measure();
+    const onWheel = (e) => {
+      if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    const win = el.ownerDocument && el.ownerDocument.defaultView;
+    el.addEventListener("scroll", measure, { passive: true });
+    el.addEventListener("wheel", onWheel, { passive: false });
+    if (win) win.addEventListener("resize", measure);
+    return () => {
+      el.removeEventListener("scroll", measure);
+      el.removeEventListener("wheel", onWheel);
+      if (win) win.removeEventListener("resize", measure);
+    };
+  }, []);
+  useEffect(() => {
+    const el = bar.current;
+    const on = el && el.querySelector && el.querySelector("[data-active=true]");
+    if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+    measure();
+  }, [p.tab]);
+  const items = [];
+  TABS.forEach((t) => {
+    if (TAB_GROUP_START.has(t[0])) items.push(h("span", { key: "sep-" + t[0], className: "aiwd-tab-sep", "aria-hidden": "true" }));
+    items.push(h("button", {
+      key: t[0], type: "button", role: "tab", className: "aiwd-tab",
+      "aria-selected": p.tab === t[0], "data-active": p.tab === t[0] ? "true" : undefined,
+      onClick: () => p.onTab(t[0]),
+    }, t[1], p.badges[t[0]] ? h("span", { className: "aiwd-badge" }, String(p.badges[t[0]])) : null));
+  });
+  return h("div", { ref: wrap, className: "aiwd-tabs-wrap", "data-fade-l": fade.l ? "true" : undefined, "data-fade-r": fade.r ? "true" : undefined },
+    h("div", { ref: bar, className: "aiwd-tabs", role: "tablist", "aria-label": TITLE }, items));
+}
 
 // 软件还没跑起来时，页面标签页上显示的：在准备运行环境 / 在搬数据 / 软件没开 / 正在启动
 function EngineGate(p) {
@@ -841,12 +901,7 @@ function makeSection(api) {
     return h("div", { className: "aiwd" },
       h("h2", null, TITLE),
       h("p", { className: "aiwd-intro" }, "刷抖音的她：她在做什么、消息、记忆、作品和所有设置都在下面的标签页里，直接在这里看、直接在这里改。"),
-      h("div", { className: "aiwd-tabs", role: "tablist", "aria-label": TITLE },
-        TABS.map((t) => h("button", {
-          key: t[0], type: "button", role: "tab", className: "aiwd-tab",
-          "aria-selected": tab === t[0], "data-active": tab === t[0] ? "true" : undefined,
-          onClick: () => onTab(t[0]),
-        }, t[1], badges[t[0]] ? h("span", { className: "aiwd-badge" }, String(badges[t[0]])) : null))),
+      h(TabBar, { tab, onTab, badges }),
       note ? h("div", { className: "aiwd-note", "data-kind": note.kind, role: "status" }, note.text) : null,
       snap && loadErr ? h("div", { className: "aiwd-warn" }, h("span", null, "刷新失败：" + loadErr)) : null,
       h("div", { className: "aiwd-panel" }, body),

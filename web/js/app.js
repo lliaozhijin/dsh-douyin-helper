@@ -1832,6 +1832,13 @@ async function showPage(page) {
     await loadHistory(); renderHistory();
   }
   $("#main").scrollTop = 0;
+  if (IN_DSH) {                       // 插件版：换页时内容轻轻淡入（定时刷新不重播）
+    const m = $("#main");
+    m.classList.remove("aiw-enter");
+    void m.offsetWidth;
+    m.classList.add("aiw-enter");
+    setTimeout(() => m.classList.remove("aiw-enter"), 400);
+  }
 }
 
 function applyTheme() {
@@ -2612,6 +2619,11 @@ async function init() {
 }
 
 /* DeepSeek 设置页的标签页切到哪一页，这里就显示哪一页 */
+/* 插件版：页面滚动后，吸顶的页面头下面出现一条细线 */
+if (IN_DSH) {
+  const main = document.getElementById("main");
+  if (main) main.addEventListener("scroll", () => main.classList.toggle("aiw-scrolled", main.scrollTop > 4), { passive: true });
+}
 if (IN_DSH) window.__aiwShowPage = (page) => { if (PAGES.some(([k]) => k === page) && page !== S.page) showPage(page); };
 
 if (window.pywebview && window.pywebview.api) init();
