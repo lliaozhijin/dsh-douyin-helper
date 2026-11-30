@@ -1,0 +1,98 @@
+{
+ "format": "h264-yuv444-side-alpha-v1",
+ "fps": 12,
+ "crf": 16,
+ "actions": {
+  "stand": {
+   "file": "stand.mp4",
+   "frames": 62,
+   "cell": [
+    296,
+    342
+   ],
+   "bytes": 568624,
+   "mdat_sha1": "efa828a726bbd06b7e412d300b44462a3256d2b0"
+  },
+  "listen": {
+   "file": "listen.mp4",
+   "frames": 122,
+   "cell": [
+    300,
+    354
+   ],
+   "bytes": 568523,
+   "mdat_sha1": "4ded6a98afba9d25d09cdc148735208213950e9c"
+  },
+  "pat": {
+   "file": "pat.mp4",
+   "frames": 62,
+   "cell": [
+    324,
+    349
+   ],
+   "bytes": 759699,
+   "mdat_sha1": "0f2034bd7b57c71d7037ec9d428a1b6dadfd9b82"
+  },
+  "struggle": {
+   "file": "struggle.mp4",
+   "frames": 62,
+   "cell": [
+    342,
+    364
+   ],
+   "bytes": 865586,
+   "mdat_sha1": "095c2d2402028118c66bdb8e1feff864af0c23a0"
+  },
+  "balloon": {
+   "file": "balloon.mp4",
+   "frames": 122,
+   "cell": [
+    400,
+    400
+   ],
+   "bytes": 1339419,
+   "mdat_sha1": "71855c211abc09ec18921af77e567f0e5fab2b45"
+  },
+  "cat": {
+   "file": "cat.mp4",
+   "frames": 122,
+   "cell": [
+    351,
+    355
+   ],
+   "bytes": 1263565,
+   "mdat_sha1": "ce3717bab050a83178ca1dde797ccebd2850d02e"
+  },
+  "sleep": {
+   "file": "sleep.mp4",
+   "frames": 122,
+   "cell": [
+    397,
+    352
+   ],
+   "bytes": 885552,
+   "mdat_sha1": "5c079d3c9a91a35b1c3a7300301999396d0a55c3"
+  },
+  "wave": {
+   "file": "wave.mp4",
+   "frames": 62,
+   "cell": [
+    271,
+    343
+   ],
+   "bytes": 540351,
+   "mdat_sha1": "11afb9a0a08adf0c48bf2a70c705de190bb53837"
+  },
+  "computer": {
+   "file": "computer.mp4",
+   "frames": 62,
+   "cell": [
+    302,
+    346
+   ],
+   "bytes": 546976,
+   "mdat_sha1": "e4ad4698c4f9b6585b93ee6407dc53b545600bec"
+  }
+ },
+ "hash": "1f3d28e36d0d18248be91510b702060e98771e5d"
+}

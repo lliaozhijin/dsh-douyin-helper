@@ -248,7 +248,7 @@ class DmStyleTests(unittest.TestCase):
             m.inner_text.return_value = "引用 雨雨：我今天去看海啦\n哪个海边呀"
             body, q = ib._quote_of(m, "引用 雨雨：我今天去看海啦 哪个海边呀")
             self.assertEqual((body, q), ("哪个海边呀", "引用 雨雨：我今天去看海啦"))
-            self.assertEqual(ib.b.dump.call_args.args[0], "dm_quote")    # 认出来了：存一份页面
+            ib.b.dump.assert_not_called()                                 # 认出来了：已经校准过，不再存页面
             m.inner_text.return_value = "引用了一下"                      # 像引用、但认不出
             self.assertEqual(ib._quote_of(m, "引用了一下"), ("引用了一下", ""))
             self.assertEqual(ib.b.dump.call_args.args[0], "dm_quote_miss")

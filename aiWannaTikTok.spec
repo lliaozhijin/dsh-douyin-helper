@@ -5,10 +5,19 @@ from PyInstaller.utils.hooks import collect_all
 import json
 
 datas = [("web", "web")]  # 界面
-# 桌宠精灵图（“桌宠动作”绿幕视频抠出来的透明精灵图，tools/pet_sprites 生成）：manifest 里列到的才打包
+# 桌宠精灵图（“桌宠动作”绿幕视频抠出来的透明精灵图，tools/pet_sprites 生成）：manifest 里列到的才打包。
+# 从 GitHub / npm 拿到的代码里没有精灵图本身，只有压缩包 app/pet/sprites/packed：先解开到 build\pet_sprites 再打包
+import os
 _man = json.load(open("app/pet/sprites/manifest.json", encoding="utf-8"))
+_sheets = "app/pet/sprites"
+if not all(os.path.isfile(f"{_sheets}/{a['file']}") for a in _man["actions"].values()):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, os.getcwd())
+    from app.pet.unpack import unpack as _unpack
+    _sheets = str(_unpack(Path("build") / "pet_sprites", Path("app/pet/sprites"))).replace(os.sep, "/")
 datas += [("app/pet/sprites/manifest.json", "app/pet/sprites")]
-datas += [(f"app/pet/sprites/{a['file']}", "app/pet/sprites") for a in _man["actions"].values()]
+datas += [(f"{_sheets}/{a['file']}", "app/pet/sprites") for a in _man["actions"].values()]
 binaries = []
 hiddenimports = []
 for pkg in ("webview", "playwright"):

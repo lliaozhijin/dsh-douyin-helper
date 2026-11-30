@@ -152,6 +152,44 @@ def _sq(t: str) -> str:
     return re.sub(r"\s+", "", t or "")
 
 
+# 侧栏现在是不是开在“详情”页签（没有页签信息就当是）
+SIDE_DETAIL_ACTIVE_JS = r"""
+(card) => {
+  const tab = card.querySelector("#semiTabdetail_tab") ||
+    Array.from(card.querySelectorAll("[role='tab']")).find((t) => (t.textContent || "").trim() === "详情");
+  return tab ? tab.getAttribute("aria-selected") !== "false" : true;
+}
+"""
+
+# 侧栏“详情”里：作者是一个“@名字”的小块，后面跟着发布日期；文案是作者那一块后面的下一块（话题标签也在里面）。
+# 页面的样式名是随机的，按结构找：先找写着“@名字”的那个最里层的 span，再往外一层层找“后面有内容、又不是日期”的那一块
+SIDE_DETAIL_JS = r"""
+(card) => {
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const spans = Array.from(card.querySelectorAll("span"));
+  const leaf = spans.find((s) => s.children.length === 0 && /^@\S/.test(clean(s.textContent))
+    && !s.closest("[role='tablist'],[role='tabpanel'] [data-e2e='comment-item']"));
+  if (!leaf) return null;
+  const author = clean(leaf.textContent).slice(1);
+  let el = leaf, desc = "";
+  while (el && el !== card) {
+    const sib = el.nextElementSibling;
+    if (sib) {
+      const t = clean(sib.innerText || sib.textContent).replace(/(^|\s)展开(\s|$)/g, " ").trim();
+      if (t && !/^[·•]/.test(t)) { desc = t; break; }
+    }
+    el = el.parentElement;
+  }
+  let vid = "";
+  for (const a of card.querySelectorAll("a[href*='aweme_id=']")) {
+    const m = /aweme_id=(\d+)/.exec(a.getAttribute("href") || "");
+    if (m) { vid = m[1]; break; }
+  }
+  return { author, desc, vid };
+}
+"""
+
+
 class FeedReadError(BrowserError):
     """当前页面上读不到正在播放的视频信息。"""
 
@@ -165,6 +203,8 @@ class Feed:
     def open(self) -> None:
         """打开“推荐”页，并确认上面真的有正在播放的视频。打不开就报错，不会对着别的页面瞎刷。"""
         b = self.b
+        if b.page is None:
+            raise BrowserError("她的浏览器刚刚被关掉了（或者正在重新打开），等一下再刷")
         url = b.page.url or ""
         on_detail = re.search(r"/(?:video|note)/\d+", url) or b.find("detail_container", timeout=500) is not None
         if not on_detail and b.find("feed_active", timeout=1500) is not None:
@@ -235,6 +275,12 @@ class Feed:
         author = self.b.text_of(self.b.find("video_author", timeout=2500, root=active)
                                 or self.b.find("video_author", timeout=1000), 60).lstrip("@")
         if not desc and not author:
+            # 右边的侧栏开着（详情 / 评论 / 相关推荐）：视频上叠着的作者和文案整块不见了，去侧栏的“详情”里读
+            side = self.read_side_card()
+            desc, author = side.get("desc", ""), side.get("author", "")
+            if side.get("vid") and not vid:
+                vid = side["vid"]
+        if not desc and not author:
             path = self.b.dump("feed_read_fail")
             raise FeedReadError(f"读不到这个视频的文案和作者，页面已保存到 {path}")
         if not vid:
@@ -246,6 +292,29 @@ class Feed:
         comments = [f"{c['user']}：{c['text']}" if c["user"] else c["text"] for c in items]
         return {"video_id": vid, "url": url, "author": author, "desc": desc, "comments": comments,
                 "comment_items": items, "ad": ad}
+
+    def read_side_card(self) -> dict:
+        """视频右边的侧栏开着时，从侧栏的“详情”页签读作者和文案：{author, desc, vid}。没开 / 读不到返回空 dict。"""
+        b = self.b
+        card = b.find("side_card", timeout=800)
+        if card is None:
+            return {}
+        try:
+            if card.evaluate(SIDE_DETAIL_ACTIVE_JS) is False:      # 侧栏开在别的页签（评论、相关推荐）：切到“详情”
+                tab = b.find("side_card_detail_tab", timeout=800)
+                if tab is not None and b.safe_click(tab, "侧栏的“详情”页签"):
+                    b.pause(0.6, 1.0)
+            got = card.evaluate(SIDE_DETAIL_JS)
+        except Exception as e:  # noqa: BLE001
+            log.info("侧栏里读作者和文案失败：%s", str(e).splitlines()[0][:120])
+            return {}
+        if not isinstance(got, dict):
+            return {}
+        out = {"author": str(got.get("author") or "").strip()[:60], "desc": str(got.get("desc") or "").strip()[:300],
+               "vid": str(got.get("vid") or "") if str(got.get("vid") or "").isdigit() else ""}
+        if out["author"] or out["desc"]:
+            log.info("视频上没有作者和文案（右边的侧栏开着）：从侧栏的“详情”里读到了")
+        return out
 
     def read_detail(self, with_comments: bool = True) -> dict:
         """读单个视频的详情页（www.douyin.com/video/<id>），和推荐页的结构不一样。"""

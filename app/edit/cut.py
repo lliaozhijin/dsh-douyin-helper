@@ -225,10 +225,17 @@ def timeline(ranges: list[dict], with_subs: bool = True) -> tuple[list[dict], li
     return clips, [s for s in subs if s["dur"] > 0.04]
 
 
+CUT_STEPS = [("read", "读素材"), ("model", "准备语音识别模型"), ("listen", "听素材里说的话"),
+             ("think", "大模型挑要留的句子"), ("draft", "在剪映里摆好时间线"), ("open", "打开剪映")]
+
+
 def run_cut_job(tools, job) -> None:
-    """“其他功能”里的剪视频任务（主人的命令也走这里）：job.url 是素材在哪，job.opts 里有 how / tighten / subtitles / seconds。"""
+    """“其他功能”里的剪视频任务（主人的命令也走这里）：job.url 是素材在哪，job.opts 里有 how / tighten / subtitles / seconds。
+    分成 6 大步（CUT_STEPS），界面上一步步打勾；每一小步都写清楚在做什么（下载模型下了多少 MB、听到第几分钟了）。"""
+    from ..agent.listen import Listener
     from ..tools.asr import transcribe_words
     opts = job.opts
+    job.plan(CUT_STEPS)
     files = resolve_sources(job.url, str(opts.get("material_dir") or ""), tools.out_dir("视频"))
     drafts = jianying.drafts_dir(opts)
     tighten = bool(opts.get("tighten")) or bool(re.search(r"口播|精剪|停顿|口误|说错|重复|气口", str(opts.get("how") or "")))
@@ -236,19 +243,33 @@ def run_cut_job(tools, job) -> None:
     job.title = files[0].name if len(files) == 1 else f"{files[0].parent.name}（{len(files)} 个视频）"
     infos, per_file = {}, []
     for i, f in enumerate(files):
-        job.step(f"读素材 {f.name}", 0.02 + 0.03 * i / len(files))
+        job.step(f"读素材 {f.name}（{i + 1}/{len(files)}）", 0.01 + 0.03 * i / len(files), key="read")
         infos[str(f)] = jianying.probe(f)
     total = sum(v["duration"] for v in infos.values())
+    size = str(opts.get("asr_model") or "base")
+    lis = Listener()
+    if any(v["audio"] for v in infos.values()):
+        # 语音模型：第一次要下载（约 145 MB）、还要试一下这台电脑能不能用。以前这一步没有进度，看着像卡在 5%
+        job.step("准备语音识别模型", 0.04, key="model")
+        lis.prepare(size, lambda text, frac: job.step(text, 0.04 + 0.11 * frac, key="model"), job.stop.is_set)
+    lo, hi = 0.15, 0.80
+    done_s = 0.0
     for i, f in enumerate(files):
-        base = 0.05 + 0.55 * i / len(files)
-        job.step(f"听素材里说的话：{f.name}", base)
+        dur = infos[str(f)]["duration"] or 0.0
+        base = lo + (hi - lo) * (done_s / total if total else i / len(files))
+        span = (hi - lo) * (dur / total if total else 1 / len(files))
+        tag = f"（第 {i + 1}/{len(files)} 个）" if len(files) > 1 else ""
+        job.step(f"听素材里说的话{tag}：{f.name}", base, key="listen")
         segs: list[dict] = []
         if infos[str(f)]["audio"]:
-            segs, _ = transcribe_words(str(f), str(opts.get("asr_model") or "base"), str(opts.get("lang") or "zh"),
-                                       progress=lambda x, b=base: job.step(f"听素材里说的话 {int(x * 100)}%",
-                                                                           b + 0.55 / len(files) * x),
-                                       cancelled=job.stop.is_set)
+            def heard(x, b=base, sp=span, d=dur, t=tag):
+                job.step(f"听素材里说的话{t}：已经听到 {fmt_t(x * d)} / {fmt_t(d)}", b + sp * x, key="listen")
+
+            segs, _ = transcribe_words(str(f), size, str(opts.get("lang") or "zh"), progress=heard,
+                                       cancelled=job.stop.is_set, listener=lis,
+                                       on_stage=lambda text, b=base, t=tag: job.step(f"{text}{t}", b, key="listen"))
         per_file.append((f, segs))
+        done_s += dur
     sents = sentence_list(per_file)
     durations = {k: v["duration"] for k, v in infos.items()}
     title, note = "", ""
@@ -256,7 +277,7 @@ def run_cut_job(tools, job) -> None:
         job.warning = "素材里没有人说话：听不出内容，没法按内容剪，先把整段放进草稿了（字幕也没有）"
         ranges = [{"file": str(f), "start": 0.0, "end": durations[str(f)], "parts": []} for f in files]
     else:
-        job.step("想想怎么剪", 0.65)
+        job.step(f"大模型在挑要留的句子（一共 {len(sents)} 句，一般要 10～60 秒）", 0.82, key="think")
         keep = [s["id"] for s in sents]
         agent = getattr(tools, "agent", None)
         if agent is None:
@@ -273,7 +294,7 @@ def run_cut_job(tools, job) -> None:
         ranges = keep_ranges(sents, keep, tighten, durations)
         if not ranges:
             raise JianyingError("挑出来的句子都太短了，剪不出东西")
-    job.step("在剪映里摆好时间线", 0.9)
+    job.step("在剪映里摆好时间线", 0.9, key="draft")
     first = infos[str(files[0])]
     w, h = (first["width"] or 1080), (first["height"] or 1920)
     name = jianying.unique_name(drafts, f"她剪的 {title or files[0].stem}")
@@ -284,6 +305,7 @@ def run_cut_job(tools, job) -> None:
     for s in subs:
         b.text(s["text"], s["at"], s["dur"])
     path = b.save()
+    job.step(f"打开剪映，找到草稿「{name}」", 0.96, key="open")
     opened = jianying.open_in_jianying(job, name, drafts)
     out_len = sum(c["dur"] for c in clips)
     job.files = [str(path)]

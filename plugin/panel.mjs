@@ -2,6 +2,7 @@
 //
 //   douyinHelper/snapshot()               仪表盘要的全部状态：运行环境准备到哪了、软件开没开、她现在在做什么
 //   douyinHelper/invoke(action, payload)  点按钮 / 改设置：转给软件的本机接口（app/control.py），或者插件自己做（重试、打开文件夹）
+//   douyinHelper/call(method, args)       完整控制面板里的每个按钮：原样转给软件（能调哪些由 app/control.py 的 ALLOWED 决定）
 //
 // 用的是 DeepSeek Harness 自带的远程调用通道（Typert Gateway 的 SRC 方式）：一个普通的 Cordis 服务，
 // 带上 typertRemote 绑定和方法标记，Gateway 就能按 “douyinHelper/<方法名>” 找到它；浏览器那边经 ctx.connection 调用。
@@ -24,7 +25,20 @@ export const ENGINE_ACTIONS = new Set([
   'open_panel', 'open_data_dir',
 ])
 // 插件自己做的事（软件没开起来时也能用）
-export const HOST_ACTIONS = new Set(['retry_setup', 'restart_engine', 'open_home', 'open_log', 'open_data', 'pick_folder', 'check_data_dir', 'move_data', 'check_update'])
+export const HOST_ACTIONS = new Set(['retry_setup', 'restart_engine', 'open_home', 'open_log', 'open_data', 'pick_folder', 'pick_paths',
+  'check_data_dir', 'move_data', 'check_update', 'panel_font'])
+
+// 完整控制面板调软件：等多久。要弹“选择文件”的不走这里（插件先弹窗选好路径，再一次性交给软件）；
+// 生成东西、联网的（AI 配图、配音、测模型、登录……）给足时间
+export const PANEL_SLOW = new Set(['draft_ai_image', 'draft_voice', 'draft_cards', 'try_chat', 'test_provider', 'voice_test',
+  'sticker_preview', 'growth_card', 'report_get', 'doctor_feedback', 'fetch_friends', 'sync_signature', 'dump_page',
+  'douyin_login', 'publish_draft', 'tools_setup', 'tools_start', 'pet_preview', 'storage_clean', 'card_bg_upload',
+  'draft_add_files', 'upload_avatar', 'save_persona'])
+export function panelTimeout(method) {
+  if (method === 'get_state') return 10000
+  return PANEL_SLOW.has(method) ? 150000 : 60000
+}
+export const METHOD_NAME = /^[a-z][a-z0-9_]{0,48}$/
 
 // ---------- 和软件说话（本机接口） ----------
 
@@ -114,8 +128,12 @@ export function makeServiceClass(Service, hooks) {
     async invoke(action, payload) {
       return hooks.invoke(action, payload)
     }
+
+    async call(method, args) {
+      return hooks.call(method, args)
+    }
   }
-  markRemote(DouyinHelperService.prototype, ['snapshot', 'invoke'])
+  markRemote(DouyinHelperService.prototype, ['snapshot', 'invoke', 'call'])
   return DouyinHelperService
 }
 

@@ -32,6 +32,10 @@ DEFAULT_SELECTORS: dict = {
     "video_desc": ["[data-e2e='feed-active-video'] [data-e2e='video-desc']", "[data-e2e='video-desc']"],
     "video_author": ["[data-e2e='feed-active-video'] [data-e2e='feed-video-nickname']",
                      "[data-e2e='feed-video-nickname']"],
+    # 2026-11-29 实测：视频右边的侧栏（详情 / TA的作品 / 评论 / AI抖音 / 相关推荐）开着时，视频上叠着的作者和文案整块不见了，
+    # 作者（“@名字”）和文案只在侧栏的“详情”页签里
+    "side_card": ["#videoSideCard #relatedVideoCard", "#relatedVideoCard"],
+    "side_card_detail_tab": ["#semiTabdetail_tab", "#relatedVideoCard [role='tab']:has-text('详情')"],
     "like_button": ["[data-e2e='feed-active-video'] [data-e2e='video-player-digg']",
                     "[data-e2e='video-player-digg']"],
     "collect_button": ["[data-e2e='feed-active-video'] [data-e2e='video-player-collect']",

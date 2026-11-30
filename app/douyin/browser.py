@@ -687,14 +687,25 @@ class DouyinBrowser:
         except Exception as e:  # noqa: BLE001
             log.warning("退出登录时出错：%s", str(e).splitlines()[0][:120])
 
-    def alive(self) -> bool:
-        if not self.page:
+    def alive(self, fix: bool = False) -> bool:
+        """浏览器还开着没有。只看“页面 / 浏览器关没关”（本地记录，不和浏览器通信），所以：
+        - 页面正在跳转时也不会误判成“关了”（以前用 page.title()，跳转那一下会报错，结果正在发作品、
+          正在回消息的浏览器被当成关了、整个重开——2026-11-29 的“认不出视频传完没有”“没找到私信入口”都是这么来的）；
+        - 别的线程（界面、DeepSeek 设置页）也能放心调用。
+        fix=True（只在她自己的线程里用）：当前标签页被关了、浏览器还开着别的标签页，就换到那个标签页接着用。"""
+        page, ctx = self.page, self.ctx
+        if not page or not ctx:
             return False
         try:
-            self.page.title()
-            return True
-        except Exception:  # noqa: BLE001 —— 用户手动关掉了浏览器窗口
+            if not page.is_closed():
+                return True
+            pages = [p for p in ctx.pages if not p.is_closed()]
+        except Exception:  # noqa: BLE001 —— 浏览器整个没了（你手动关掉了窗口）
             return False
+        if pages and fix:
+            self.page = pages[-1]
+            log.info("她正在用的标签页被关了：换到浏览器里还开着的标签页接着用")
+        return bool(pages)
 
     # ---------- 登录 ----------
     def is_logged_in(self) -> bool:

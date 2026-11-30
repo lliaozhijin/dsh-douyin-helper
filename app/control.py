@@ -2,7 +2,7 @@
 
 - 只听 127.0.0.1，端口由系统分配，写进 数据目录/control.json（插件读这个文件找到端口）；
 - 每次请求都要带插件启动软件时给的口令（环境变量 AIW_CONTROL_TOKEN），没有口令就不开这个接口；
-- 只能调用下面 ALLOWED 里列出的界面接口（和控制面板用的是同一套），不能读文件、不能执行别的东西。
+- 只能调用下面 ALLOWED 里列出的界面接口（就是控制面板用的那一套：设置页里嵌着完整的控制面板），不能执行别的东西。
 """
 from __future__ import annotations
 
@@ -17,17 +17,25 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 CONTROL_FILE = "control.json"
-MAX_BODY = 256 * 1024
+MAX_BODY = 40 * 1024 * 1024        # 控制面板里上传头像、人设文件是直接带在请求里的
 
-# DeepSeek 设置页能用的接口：都是控制面板本来就有的按钮 / 设置（会弹选择文件对话框的不在这里）
-ALLOWED = frozenset({
-    "get_state", "get_history", "report_get", "doctor_info", "storage_info", "growth_info",
-    "start_agent", "pause_agent", "douyin_login", "browser_window", "check_inbox_now", "dismiss_alert",
-    "get_messages", "get_rules", "save_rules", "groups_list", "group_mute",
-    "get_persona", "get_pet", "save_pet", "pet_action",
-    "tools_jobs", "jianying_info", "tools_cancel", "list_drafts", "about",
-    "open_panel", "open_data_dir",
+# DeepSeek 设置页能用的接口：就是控制面板（web/js/app.js）里用到的全部接口——设置页里嵌着的就是完整的控制面板。
+# 要弹“选择文件”窗口的那几个（tools_pick、card_bg_upload、draft_add_files）由插件先弹窗选好，再把路径传进来，软件这边不弹窗。
+PANEL_METHODS = frozenset({
+    "about", "add_friend", "browser_window", "card_bg_delete", "card_bg_set_default", "card_bg_upload", "check_inbox_now",
+    "delete_draft", "discard_draft", "dismiss_alert", "doctor_feedback", "doctor_info", "douyin_login", "douyin_logout",
+    "draft_add_files", "draft_ai_image", "draft_cards", "draft_now", "draft_remove_media", "draft_set_bg", "draft_set_form",
+    "draft_voice", "dump_page", "fetch_friends", "get_detail", "get_draft", "get_friends", "get_history", "get_memory",
+    "get_messages", "get_persona", "get_pet", "get_providers", "get_rules", "get_state", "group_mute", "groups_list",
+    "growth_card", "growth_card_open", "growth_info", "jianying_info", "list_activity", "list_drafts", "memory_action",
+    "message_action", "new_draft", "open_data_dir", "open_draft_media", "open_video", "pause_agent", "pet_action",
+    "pet_preview", "publish_draft", "report_get", "report_open", "reset_avatar", "save_draft", "save_friends",
+    "save_persona", "save_pet", "save_provider", "save_rules", "save_tasks", "set_theme", "start_agent", "sticker_preview",
+    "storage_clean", "storage_info", "sync_signature", "test_provider", "tools_cancel", "tools_info", "tools_jobs",
+    "tools_open", "tools_pause", "tools_pick", "tools_resume", "tools_settings", "tools_setup", "tools_start", "try_chat",
+    "upload_avatar", "voice_list", "voice_save_key", "voice_test",
 })
+ALLOWED = PANEL_METHODS | {"open_panel"}
 
 
 def _jsonable(obj):
@@ -78,7 +86,11 @@ class ControlServer:
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                    # 设置页那边已经不等了（关掉了设置、切了页面、超时了）：正常现象，不算出错
+                    log.debug("设置页没等到回话就断开了")
 
             def do_POST(self):  # noqa: N802
                 if not hmac.compare_digest(self.headers.get("X-AIW-Token", ""), owner.token):
@@ -98,6 +110,8 @@ class ControlServer:
                     return self._send(400, {"ok": False, "error": "请求格式不对"})
                 try:
                     self._send(200, owner.call(method, args))
+                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                    log.debug("设置页没等到 %s 的回话就断开了", method)
                 except Exception as e:  # noqa: BLE001
                     log.exception("DeepSeek 设置页调用 %s 出错", method)
                     self._send(200, {"ok": False, "error": f"{type(e).__name__}: {e}"})

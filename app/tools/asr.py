@@ -15,14 +15,26 @@ log = logging.getLogger(__name__)
 ZH_PROMPT = "以下是普通话的句子，使用简体中文和标点符号。"   # 让 Whisper 出简体字、带标点
 
 
-def transcribe(path: str, size: str = "base", language: str = "auto", progress=None,
-               cancelled=lambda: False) -> tuple[list[dict], str]:
-    """返回（[{start, end, text}], 认出来的语言）。用不了时抛 RuntimeError（写清楚原因）。"""
-    lis = Listener()
-    model = lis._load(size)
+def _model(size: str, listener, prepare, cancelled):
+    """拿到语音模型：prepare(说明, 0～1) 给了就一步步报进度（下载模型、试加载）。"""
+    lis = listener or Listener()
+    if prepare is not None:
+        return lis.prepare(size, prepare, cancelled)
+    model = lis._load(size, cancelled=cancelled)
     if model is None:
         raise RuntimeError(lis._broken or "语音模型没准备好")
+    return model
+
+
+def transcribe(path: str, size: str = "base", language: str = "auto", progress=None,
+               cancelled=lambda: False, listener=None, prepare=None, on_stage=None) -> tuple[list[dict], str]:
+    """返回（[{start, end, text}], 认出来的语言）。用不了时抛 RuntimeError（写清楚原因）。
+    on_stage(说明)：开始解声音、开始找人声时各报一次（这两步没有百分比，但要让人知道在做什么）。"""
+    model = _model(size, listener, prepare, cancelled)
+    stage = on_stage or (lambda text: None)
+    stage("把视频里的声音解出来")
     audio = decode_audio(path, seconds=6 * 3600)
+    stage("找出有人说话的地方（视频长的话要多等一会儿）")
     lang = None if language in ("", "auto") else language
     t0 = time.time()
     # ffmpeg 没解出声音时，不马上说“没有声音”：换语音组件自己的解码器再试一次
@@ -53,14 +65,14 @@ def transcribe(path: str, size: str = "base", language: str = "auto", progress=N
 
 
 def transcribe_words(path: str, size: str = "base", language: str = "zh", progress=None,
-                     cancelled=lambda: False) -> tuple[list[dict], float]:
+                     cancelled=lambda: False, listener=None, prepare=None, on_stage=None) -> tuple[list[dict], float]:
     """剪视频用：整段转文字，每一句带每个字 / 词的时间（去停顿、切口误要用）。
     返回（[{start, end, text, words: [{start, end, word}]}], 声音总长秒数）。没有人说话返回空列表。"""
-    lis = Listener()
-    model = lis._load(size)
-    if model is None:
-        raise RuntimeError(lis._broken or "语音模型没准备好")
+    model = _model(size, listener, prepare, cancelled)
+    stage = on_stage or (lambda text: None)
+    stage("把视频里的声音解出来")
     audio = decode_audio(path, seconds=6 * 3600)
+    stage("找出有人说话的地方（视频长的话要多等一会儿）")
     src = audio if audio is not None and len(audio) > 0 else path
     lang = None if language in ("", "auto") else language
     segments, info = model.transcribe(src, language=lang, beam_size=5, vad_filter=True, word_timestamps=True,

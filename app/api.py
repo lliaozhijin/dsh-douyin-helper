@@ -864,11 +864,14 @@ class Api:
         return self._tool_jobs().start_setup(what)
 
     @_api
-    def tools_pick(self, what: str = "dir"):
-        """选保存位置（文件夹）或者 cookies.txt。"""
-        import webview
+    def tools_pick(self, what: str = "dir", paths: list | None = None):
+        """选保存位置（文件夹）或者 cookies.txt。paths 给了（DeepSeek 设置页里已经用插件的窗口选好了）就不再弹窗。"""
+        picked_already = _picked(paths)
+        if picked_already is not None:
+            return self._tools_picked(what, picked_already)
         if not self._window:
             raise ValueError("窗口还没准备好")
+        import webview
         if what in ("cut_files", "cut_folder"):           # 剪视频要用的素材：不存设置，直接返回选了什么
             if what == "cut_files":
                 got = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=True, file_types=(
@@ -903,6 +906,24 @@ class Api:
             key = "cookies"
         if isinstance(got, str):
             got = [got]
+        if not got:
+            return self._tool_jobs().settings()
+        return self._tool_jobs().save_settings({key: str(got[0])})
+
+    def _tools_picked(self, what: str, got: list[str]):
+        """tools_pick 的后半段：已经选好了路径（DeepSeek 设置页里选的）。"""
+        if what in ("cut_files", "cut_folder"):
+            return {"picked": got}
+        if what in ("jy_exe", "jy_dir"):
+            if not got:
+                return self._tool_jobs().settings()
+            from .edit.jianying import find_exe
+            exe = find_exe(got[0])
+            if exe is None:
+                raise ValueError(f"在“{got[0]}”里没找到剪映的程序 JianyingPro.exe：选剪映的安装目录（比如 "
+                                 "C:\\Users\\你的用户名\\AppData\\Local\\JianyingPro），或者直接选 JianyingPro.exe")
+            return self._tool_jobs().save_settings({"jy_exe": str(exe)})
+        key = what if what in ("dir", "jy_drafts", "material_dir") else "cookies"
         if not got:
             return self._tool_jobs().settings()
         return self._tool_jobs().save_settings({key: str(got[0])})
@@ -1178,18 +1199,21 @@ class Api:
         return out
 
     @_api
-    def card_bg_upload(self, did: int = 0):
-        """从电脑选背景图放进背景图库（自动转成 JPG、太大的缩小）。给了草稿就直接换上第一张。"""
-        import webview
+    def card_bg_upload(self, did: int = 0, paths: list | None = None):
+        """从电脑选背景图放进背景图库（自动转成 JPG、太大的缩小）。给了草稿就直接换上第一张。
+        paths 给了（DeepSeek 设置页里已经选好了）就不再弹窗。"""
         from PIL import Image, ImageOps
 
         from .agent.runner import backgrounds_dir
 
-        if not self._window:
-            raise ValueError("窗口还没准备好")
-        paths = self._window.create_file_dialog(
-            webview.OPEN_DIALOG, allow_multiple=True,
-            file_types=("图片 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",)) or []
+        paths = _picked(paths)
+        if paths is None:
+            if not self._window:
+                raise ValueError("窗口还没准备好")
+            import webview
+            paths = self._window.create_file_dialog(
+                webview.OPEN_DIALOG, allow_multiple=True,
+                file_types=("图片 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",)) or []
         folder = backgrounds_dir()
         folder.mkdir(parents=True, exist_ok=True)
         names = []
@@ -1291,19 +1315,21 @@ class Api:
         return True
 
     @_api
-    def draft_add_files(self, did: int):
+    def draft_add_files(self, did: int, paths: list | None = None):
         """从电脑选图片 / 视频加进草稿（图片复制到草稿文件夹；大视频直接用原来的位置）。"""
         import shutil
-        import webview
 
         d = self._db.draft(did)
         if not d:
             raise ValueError("找不到这个草稿")
-        if not self._window:
-            raise ValueError("窗口还没准备好")
-        paths = self._window.create_file_dialog(
-            webview.OPEN_DIALOG, allow_multiple=True,
-            file_types=("图片和视频 (*.jpg;*.jpeg;*.png;*.webp;*.mp4;*.mov;*.m4v;*.webm)",)) or []
+        paths = _picked(paths)
+        if paths is None:
+            if not self._window:
+                raise ValueError("窗口还没准备好")
+            import webview
+            paths = self._window.create_file_dialog(
+                webview.OPEN_DIALOG, allow_multiple=True,
+                file_types=("图片和视频 (*.jpg;*.jpeg;*.png;*.webp;*.mp4;*.mov;*.m4v;*.webm)",)) or []
         media = list(d["media"])
         folder = DRAFTS_DIR / str(did)
         folder.mkdir(parents=True, exist_ok=True)
@@ -1454,6 +1480,22 @@ class Api:
     @_api
     def about(self):
         return {"name": APP_NAME, "version": APP_VERSION, "data_dir": str(DATA_DIR), "oss": OSS_COMPONENTS}
+
+
+def _picked(paths) -> list[str] | None:
+    """DeepSeek 设置页里用插件的窗口选好的文件 / 文件夹（一个列表）；没给（None）就由软件自己弹窗选。只收本机上存在的路径。"""
+    if paths is None:
+        return None
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, (list, tuple)):
+        raise ValueError("选的文件不对")
+    out = []
+    for x in paths[:50]:
+        x = str(x or "").strip()
+        if x and os.path.isabs(x) and os.path.exists(x):
+            out.append(x)
+    return out
 
 
 # 软件运行时用到的开源组件（开发、打包时才用的工具不在这里）。“关于”里照着这张表显示

@@ -2,11 +2,13 @@
 // 发布到 npm 之前的检查。npm publish 会先自动跑它（package.json 的 prepublishOnly），也可以手动：
 //   npm run release:check            全部检查（含 Node 测试、npm 上有没有这个版本号）
 //   node tools/release/check.mjs --no-test --offline
+// 改了 web/（控制面板界面）或 src/client/（设置页）以后先 npm run build 重新生成 lib/client.js。
 // 有问题就打印出来并以 1 退出，npm publish 会因此停下，什么都不会发布。
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildClient } from '../build_client.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const args = new Set(process.argv.slice(2))
@@ -47,6 +49,12 @@ if (patch && fs.existsSync(join(ROOT, patch))) {
   const client = fs.readFileSync(join(ROOT, 'lib', 'client.js'), 'utf8')
   if (!client.startsWith(`window.__ModuleLoader__.load({id:\`${pkg.name}\``)) problems.push(`lib/client.js 开头登记的模块 id 不是 ${pkg.name}`)
   if (!client.includes(`const PKG_NAME = "${pkg.name}"`)) problems.push(`lib/client.js 里的 PKG_NAME 不是 ${pkg.name}`)
+  // 设置页里的完整控制面板是从 web/ 生成进 lib/client.js 的：改了 web/ 或 src/client/ 没重新生成，用户看到的就是旧界面
+  try {
+    if (buildClient().text !== client) problems.push('lib/client.js 不是最新的：改了 web/ 或 src/client/ 以后要运行 npm run build')
+  } catch (e) {
+    problems.push(`生成设置页（lib/client.js）失败：${e.message}`)
+  }
 }
 
 // 3. README 的更新记录里写了这个版本
@@ -89,7 +97,12 @@ if (!packed) warnings.push('npm pack --dry-run 没跑起来，没检查要发布
 else {
   const paths = packed.files.map((f) => f.path.replace(/\\/g, '/'))
   const need = ['package.json', 'LICENSE', 'LICENSE-ASSETS.md', 'app/pet/sprites/LICENSE.md', 'index.mjs', 'lib/client.js', 'cordis.patch.yml', 'plugin/runtime.mjs', 'plugin/update.mjs', 'app/main.py', 'requirements.txt', 'run.py', 'web/index.html', 'app/pet/sprites/manifest.json']
+  // 桌宠图片：发布压缩包（小视频），不发布原来的大精灵图（装好后插件自己解开，见 app/pet/unpack.py）
+  const pack = JSON.parse(fs.readFileSync(join(ROOT, 'app', 'pet', 'sprites', 'packed', 'packed.json'), 'utf8'))
+  need.push('app/pet/sprites/packed/packed.json', 'app/pet/unpack.py', ...Object.values(pack.actions).map((a) => `app/pet/sprites/packed/${a.file}`))
   for (const n of need) if (!paths.includes(n)) problems.push(`要发布的文件里少了 ${n}`)
+  const sheets = paths.filter((p) => /^app\/pet\/sprites\/[^/]+\.webp$/i.test(p))
+  if (sheets.length) problems.push(`原来的大精灵图不该发布（发布 packed/ 里的压缩包就行）：${sheets.join('、')}`)
   const bad = paths.filter((p) => /(^|\/)(__pycache__|\.git|node_modules|data|logs)\/|\.pyc$|(^|\/)\.env|credentials|\.credentials|cookies?\.json$|app\.db$/i.test(p))
   if (bad.length) problems.push(`这些文件不该发布：${bad.slice(0, 8).join('、')}`)
   const mb = (n) => (n / 1024 / 1024).toFixed(1)

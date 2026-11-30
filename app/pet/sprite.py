@@ -1,6 +1,7 @@
 """桌宠的精灵图和播放器。
 
-sprites/ 里每个动作一张透明背景的精灵图（WebP）+ manifest.json（由 tools/pet_sprites 从“桌宠动作”的绿幕视频生成）：
+sprites/ 里每个动作一张透明背景的精灵图（WebP）+ manifest.json（由 tools/pet_sprites 从“桌宠动作”的绿幕视频生成）。
+发布出去的包里没有精灵图本身，只有压缩包 sprites/packed/（小视频，见 unpack.py），装好后解开再用：
 - stand 站立：平时一直循环；
 - pat 摸头：鼠标单击她时；
 - struggle 挣扎：鼠标按住拖动时（先放一遍开头，再循环中间那段，松手落地后淡回站立）；
@@ -22,11 +23,16 @@ IDLE = "stand"
 
 
 class Sprites:
-    """读精灵图：一张图解开后切成一帧一帧（只是人物所在的那一块）。不缓存（缓存在 Renderer 里，按屏幕大小存）。"""
+    """读精灵图：一张图解开后切成一帧一帧（只是人物所在的那一块）。不缓存（缓存在 Renderer 里，按屏幕大小存）。
+    folder 放 manifest.json；精灵图本身在 sheets（不给就自己找：folder 里有就用，没有就用解开的压缩包，见 unpack.resolve）。"""
 
-    def __init__(self, folder: Path = SPRITE_DIR):
+    def __init__(self, folder: Path = SPRITE_DIR, sheets: Path | None = None):
         self.folder = Path(folder)
         self.m = json.loads((self.folder / "manifest.json").read_text("utf-8"))
+        if sheets is None:
+            from .unpack import resolve
+            sheets = resolve(self.folder, self.m)
+        self.sheets = Path(sheets)
         self.fps = int(self.m.get("fps") or 12)
         self.size = tuple(self.m.get("canvas") or (400, 400))
         self.foot = tuple(self.m.get("foot") or (self.size[0] // 2, self.size[1] - 20))
@@ -54,7 +60,7 @@ class Sprites:
         e = self.actions[aid]
         w, h = e["cell"]
         cols = e["cols"]
-        with Image.open(self.folder / e["file"]) as sheet:
+        with Image.open(self.sheets / e["file"]) as sheet:
             sheet.load()
             if sheet.mode != "RGBA":
                 sheet = sheet.convert("RGBA")

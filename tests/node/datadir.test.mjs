@@ -344,5 +344,5 @@ test('数据位置写在插件配置里：设置页不能改；“浏览…”�
   assert.equal(sp4.filter((s) => s.file === 'powershell.exe').length, 1)
   await until(() => !h4.state.pick.open)
   const after = await h4.snapshot()
-  assert.deepEqual(after.pick, { open: false, seq: 1, dir: picked, cancelled: false, error: '' })
+  assert.deepEqual(after.pick, { open: false, seq: 1, dir: picked, paths: [picked], cancelled: false, error: '' })
 })

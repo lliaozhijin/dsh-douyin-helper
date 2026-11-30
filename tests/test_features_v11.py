@@ -669,6 +669,7 @@ class CutTests(unittest.TestCase):
         tools.agent.brain.router.call.return_value = types.SimpleNamespace(text='{"keep": [1], "title": "三件事", "note": "去掉了语气词"}', cost=0)
         job = Job("cut", str(src), {"jy_drafts": str(drafts), "how": "口播精剪", "subtitles": True})
         with patch, mock.patch("app.edit.jianying.probe", return_value={"duration": 6.0, "width": 1080, "height": 1920, "audio": True}), \
+                mock.patch("app.agent.listen.Listener.prepare", return_value="MODEL"), \
                 mock.patch("app.tools.asr.transcribe_words", return_value=(segs, 6.0)):
             cut.run_cut_job(tools, job)
         s = jy.scripts[0]

@@ -86,22 +86,60 @@ class Job:
         self.span = (0.0, 1.0)         # 这一段在整个任务里占的进度（文案配音先导出文案：导出那一段只占前 30%）
         self.paused = threading.Event()  # 你点了“暂停”：要操作电脑（剪映）的那几步先不做，点“继续”再做
         self.who = ""                  # 主人用命令让她做的：主人的名字（主人再下新命令时，她会说这件事还在做）
+        # 分成几大步的任务（剪视频）：界面上列出每一步，做完的打勾、正在做的标出来，用户一眼就知道到哪了
+        self.steps: list[dict] = []    # [{key, label, state: todo / active / done / failed}]
+        self.started_at = 0.0
+        self.stage_at = time.time()    # 这一小步是什么时候开始的（界面上显示“这一步已经 3 分钟”，看得出没卡死）
+
+    def plan(self, steps: list[tuple[str, str]]) -> None:
+        """先把要做的几大步列出来：[(key, 名字)]。"""
+        self.steps = [{"key": k, "label": label, "state": "todo"} for k, label in steps]
+
+    def _enter(self, key: str) -> None:
+        idx = next((i for i, x in enumerate(self.steps) if x["key"] == key), -1)
+        if idx < 0:
+            return
+        for i, x in enumerate(self.steps):
+            if i < idx and x["state"] in ("todo", "active"):
+                x["state"] = "done"
+            elif i == idx and x["state"] != "active":
+                x["state"] = "active"
+                x["since"] = time.time()
+
+    def current_step(self) -> dict | None:
+        return next((x for x in self.steps if x["state"] == "active"), None)
+
+    def finish_steps(self, ok: bool) -> None:
+        for x in self.steps:
+            if x["state"] == "active":
+                x["state"] = "done" if ok else "failed"
+            elif ok and x["state"] == "todo":
+                x["state"] = "done"
 
     def view(self) -> dict:
+        now = time.time()
+        steps = [{"label": x["label"], "state": x["state"],
+                  **({"secs": int(now - x.get("since", now))} if x["state"] == "active" else {})} for x in self.steps]
         return {"id": self.id, "kind": self.kind, "url": self.url, "site": self.site,
                 "site_name": NAMES.get(self.site, ""), "status": self.status, "progress": round(self.progress, 3),
                 "stage": self.stage, "title": self.title, "files": self.files, "error": self.error, "note": self.note,
                 "created_at": self.created_at, "finished_at": self.finished_at, "paused": self.paused.is_set(),
-                "who": self.who, "uses_jianying": self.kind in JIANYING_KINDS}
+                "who": self.who, "uses_jianying": self.kind in JIANYING_KINDS, "steps": steps,
+                "stage_secs": int(now - self.stage_at), "elapsed": int(now - self.started_at) if self.started_at else 0}
 
     def scaled(self, progress: float) -> float:
         lo, hi = self.span
         return lo + (hi - lo) * max(0.0, min(1.0, float(progress)))
 
-    def step(self, stage: str, progress: float | None = None) -> None:
+    def step(self, stage: str, progress: float | None = None, key: str = "") -> None:
+        """报告进度：stage 是这一小步在做什么（界面上那行字），key 是它属于哪一大步（plan 里的）。"""
         if self.stop.is_set():
             raise Cancelled()
+        if stage != self.stage:
+            self.stage_at = time.time()
         self.stage = stage
+        if key:
+            self._enter(key)
         if progress is not None:
             self.progress = self.scaled(progress)
 
@@ -275,7 +313,7 @@ class ToolJobs:
         if job.stop.is_set():
             return
         job.status, job.stage = "running", "开始"
-        t0 = time.time()
+        t0 = job.started_at = time.time()
         try:
             if job.kind == "setup":
                 self._setup(job)
@@ -290,6 +328,7 @@ class ToolJobs:
             else:
                 self._transcript(job)
             job.status, job.progress, job.stage = "done", 1.0, "完成"
+            job.finish_steps(True)
             log.info("其他功能：%s %s 完成（%.0f 秒）：%s", job.kind, job.url, time.time() - t0, job.files)
         except Cancelled:
             job.status, job.stage = "cancelled", "取消了"
@@ -299,8 +338,13 @@ class ToolJobs:
                 job.finished_at = now_str()
                 self._finish(job)
                 return
+            at = job.current_step()
             job.status, job.stage = "failed", "没成功"
             job.error = friendly_error(e)
+            if at:                                       # 分了几大步的任务：说清楚是哪一步没成功
+                n = job.steps.index(at) + 1
+                job.error = f"第 {n} 步“{at['label']}”没成功：{job.error}"
+            job.finish_steps(False)
             log.warning("其他功能：%s %s 没成功：%s", job.kind, job.url, e, exc_info=True)
         job.finished_at = now_str()
         self._finish(job)
@@ -738,9 +782,13 @@ class ToolJobs:
         from .asr import transcribe
         size = job.opts.get("asr_model") or "base"
         job.step(f"本机语音转文字（Whisper {size}，视频越长越久）", base)
+        span = 0.9 - base
         segs, got = transcribe(str(media), size, lang,
-                               progress=lambda f: job.step(f"本机语音转文字 {int(f * 100)}%", base + (0.9 - base) * f),
-                               cancelled=job.stop.is_set)
+                               progress=lambda f: job.step(f"本机语音转文字：已经听了 {int(f * 100)}%", base + span * (0.15 + 0.85 * f)),
+                               cancelled=job.stop.is_set,
+                               # 第一次要下载语音模型（约 145 MB）：下了多少都写出来，不会一直停在同一个百分比
+                               prepare=lambda text, frac: job.step(text, base + span * 0.12 * frac),
+                               on_stage=lambda text: job.step(f"本机语音转文字：{text}", base + span * 0.14))
         return segs, f"本机语音识别（Whisper {size}，语言 {got or '自动'}）"
 
     def _douyin_text(self, job: Job, tmp: Path, lang: str):

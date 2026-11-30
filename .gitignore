@@ -14,3 +14,5 @@ node_modules/
 .pytest_cache/
 .ruff_cache/
 桌宠动作/
+# 桌宠原来的大精灵图只留在作者电脑上：仓库和 npm 包里放的是压缩包 app/pet/sprites/packed（装好后自动解开）
+app/pet/sprites/*.webp

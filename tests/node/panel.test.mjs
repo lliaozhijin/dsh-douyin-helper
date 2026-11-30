@@ -41,7 +41,7 @@ class FakeService {
 }
 
 test('服务带着 Gateway 认得的绑定和方法标记，参数名能从源码读出来', () => {
-  const Cls = panel.makeServiceClass(FakeService, { snapshot: async () => ({ a: 1 }), invoke: async (a, p) => ({ a, p }) })
+  const Cls = panel.makeServiceClass(FakeService, { snapshot: async () => ({ a: 1 }), invoke: async (a, p) => ({ a, p }), call: async (m, a) => ({ m, a }) })
   const svc = new Cls({})
   assert.equal(svc.name, 'douyinHelper')
   assert.equal(svc.typertRemote.service, svc)
@@ -49,7 +49,7 @@ test('服务带着 Gateway 认得的绑定和方法标记，参数名能从源�
   assert.equal(svc.typertRemote.namespace, 'douyinHelper')
   const desc = Object.getPrototypeOf(svc)[panel.REMOTE_METHODS_KEY]
   assert.equal(desc.version, 1)
-  assert.deepEqual(desc.methods.map((m) => [m.method, m.invocation.kind]), [['snapshot', 'direct'], ['invoke', 'direct']])
+  assert.deepEqual(desc.methods.map((m) => [m.method, m.invocation.kind]), [['snapshot', 'direct'], ['invoke', 'direct'], ['call', 'direct']])
   // 和 Gateway 的 methodParameterNames 一样的读法
   const names = (fn) => {
     const s = Function.prototype.toString.call(fn)
@@ -58,6 +58,7 @@ test('服务带着 Gateway 认得的绑定和方法标记，参数名能从源�
   }
   assert.deepEqual(names(Cls.prototype.snapshot), [])
   assert.deepEqual(names(Cls.prototype.invoke), ['action', 'payload'])
+  assert.deepEqual(names(Cls.prototype.call), ['method', 'args'])
 })
 
 test('找 Service 基类：优先用 DeepSeek 正在用的那一份，没有再按包名导入', async () => {
@@ -216,5 +217,87 @@ test('软件崩了自动重开（最多 3 次）；重新启动按钮先等旧�
   assert.notEqual(spawned[1].opts.env.AIW_CONTROL_TOKEN, spawned[0].opts.env.AIW_CONTROL_TOKEN, '每次启动换口令')
   const stopping = helper.stop()
   spawned[1].child.emit('exit', 0, null)
+  await stopping
+})
+
+test('完整控制面板调软件（douyinHelper/call）：原样转给软件，名字不对的不转；慢的操作等得久一点', async () => {
+  const { helper, L, spawned, plugins } = helperWith()
+  await helper.registerPanel()
+  const svc = new plugins[0]({})
+  const before = await svc.call('get_state', [])
+  assert.equal(before.ok, false)
+  assert.match(before.error, /还没准备好|没在运行/)
+  await helper.boot()
+  const run = spawned.find((s) => s.file === L.pythonw)
+  const eng = await fakeEngine(L.data, run.opts.env.AIW_CONTROL_TOKEN, (m, a) => (m === 'oops' ? { ok: false, error: '找不到这个草稿' } : { ok: true, data: { m, a } }))
+  try {
+    assert.deepEqual(await svc.call('get_memory', ['events', '', '']), { ok: true, data: { m: 'get_memory', a: ['events', '', ''] } })
+    assert.deepEqual(eng.calls.at(-1), { method: 'get_memory', args: ['events', '', ''] })
+    assert.deepEqual(await svc.call('save_rules', [{ skip_ads: false }]), { ok: true, data: { m: 'save_rules', a: [{ skip_ads: false }] } })
+    assert.deepEqual(await svc.call('oops', []), { ok: false, error: '找不到这个草稿' })
+    const n = eng.calls.length
+    for (const bad of ['../x', 'Get_state', '__proto__', '', 'a'.repeat(60), 'rm -rf']) {
+      const r = await svc.call(bad, [])
+      assert.equal(r.ok, false, bad)
+    }
+    assert.equal(eng.calls.length, n, '名字不对的一个都没转给软件')
+  } finally {
+    await eng.close()
+  }
+  assert.equal(panel.panelTimeout('get_state'), 10000)
+  assert.equal(panel.panelTimeout('draft_ai_image'), 150000)
+  assert.equal(panel.panelTimeout('save_rules'), 60000)
+  const stopping = helper.stop()
+  run.child.emit('exit', 0, null)
+  await stopping
+})
+
+test('完整控制面板选文件：pick_paths 按要求弹“选文件 / 选几个文件 / 选文件夹”，把选中的路径全部带回来；字体按 base64 给', async () => {
+  const picked = ['D:\\素材\\a.mp4', 'D:\\素材\\b 2.mp4']
+  const { helper, spawned, plugins } = helperWith({
+    onSpawn: (file, args, opts, c) => {
+      if (file !== 'powershell.exe') return
+      c.stdout = new EventEmitter()
+      const out = opts.env.AIW_PICK_MODE === 'folder' ? 'D:\\素材' : opts.env.AIW_PICK_MODE === 'file' ? picked[0] : picked.join('\r\n')
+      setTimeout(() => { c.stdout.emit('data', Buffer.from(out, 'utf8')); c.emit('exit', 0, null) }, 5)
+    },
+  })
+  await helper.registerPanel()
+  const svc = new plugins[0]({})
+  const files = await svc.invoke('pick_paths', { mode: 'files', filter: '视频|*.mp4;*.mov', title: '选要剪的视频' })
+  assert.deepEqual(files.data.paths, picked)
+  const ps = spawned.filter((s) => s.file === 'powershell.exe')
+  assert.equal(ps[0].opts.env.AIW_PICK_MODE, 'files')
+  assert.equal(ps[0].opts.env.AIW_PICK_FILTER, '视频|*.mp4;*.mov')
+  assert.equal(ps[0].opts.env.AIW_PICK_TITLE, '选要剪的视频')
+  assert.equal(ps[0].opts.env.AIW_PICK_INIT, '', '选文件时不默认打开她的数据文件夹')
+  const one = await svc.invoke('pick_paths', { mode: 'file', filter: '程序|*.exe' })
+  assert.deepEqual(one.data.paths, [picked[0]])
+  const dir = await svc.invoke('pick_paths', { mode: 'folder', title: '选剪映草稿文件夹' })
+  assert.equal(dir.data.dir, 'D:\\素材')
+  const weird = await svc.invoke('pick_paths', { mode: 'rm', filter: 'x'.repeat(1000) })
+  assert.equal(spawned.filter((s) => s.file === 'powershell.exe').at(-1).opts.env.AIW_PICK_MODE, 'folder', '不认识的方式按选文件夹')
+  assert.equal(spawned.filter((s) => s.file === 'powershell.exe').at(-1).opts.env.AIW_PICK_FILTER.length, 400)
+  assert.equal(weird.ok, true)
+  // 弹窗的 PowerShell 脚本：三种方式都有
+  const { PICK_FOLDER_PS } = await import('../../index.mjs')
+  for (const s of ['FolderBrowserDialog', 'OpenFileDialog', 'Multiselect', 'AIW_PICK_FILTER', 'FileNames']) assert.ok(PICK_FOLDER_PS.includes(s), s)
+
+  const font = await svc.invoke('panel_font', null)
+  assert.equal(font.ok, true)
+  const buf = Buffer.from(font.data, 'base64')
+  assert.ok(buf.length > 100000, '是那个卡通字体文件')
+  assert.equal(buf.readUInt32BE(0), 0x00010000, 'TrueType 字体')
+})
+
+test('启动软件时告诉它桌宠图片解在哪', async () => {
+  const home = join(tmp(), 'home')
+  const L = rt.layout(home)
+  const { helper, spawned } = helperWith({ ensure: async () => ({ L, appDir: join(home, 'app', 'x'), python: L.python, pythonw: L.pythonw, sprites: join(home, 'sprites', 'abc') }) })
+  await helper.boot()
+  const run = spawned.find((s) => s.file === L.pythonw)
+  assert.equal(run.opts.env.AIW_SPRITES_DIR, join(home, 'sprites', 'abc'))
+  const stopping = helper.stop()
+  run.child.emit('exit', 0, null)
   await stopping
 })

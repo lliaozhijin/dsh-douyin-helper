@@ -447,7 +447,7 @@ class ListenProbeTests(unittest.TestCase):
 
     def fake_run(self, outcome):
         """outcome：精度 → "ok" / "crash" / "error"。模拟小进程：写结果文件，或者什么都不写直接“崩溃”。"""
-        def run(cmd, **kw):
+        def run(cmd, *a, **kw):
             compute, out = cmd[-2], Path(cmd[-1])
             self.calls.append(compute)
             self.assertIn("--probe-listen", cmd)
@@ -480,7 +480,7 @@ class ListenProbeTests(unittest.TestCase):
     def test_crash_in_the_probe_does_not_crash_the_app_and_is_remembered(self):
         import sys
         sys.modules.pop("faster_whisper", None)
-        with mock.patch.object(self.listen.subprocess, "run", side_effect=self.fake_run({"int8": "crash", "float32": "crash"})):
+        with mock.patch.object(self.listen, "_run_probe", side_effect=self.fake_run({"int8": "crash", "float32": "crash"})):
             ls = self.listen.Listener()
             self.assertIsNone(ls._load("base"))
             self.assertIn("一加载就出错", ls.status()["broken"])
@@ -491,7 +491,7 @@ class ListenProbeTests(unittest.TestCase):
             self.assertEqual(len(self.calls), 2)
         self.assertNotIn("faster_whisper", sys.modules)                 # 软件本身一直没导入它
         with mock.patch.object(self.listen, "_pkg_versions", return_value="ctranslate2=9.9"), \
-                mock.patch.object(self.listen.subprocess, "run", side_effect=self.fake_run({"int8": "crash", "float32": "crash"})):
+                mock.patch.object(self.listen, "_run_probe", side_effect=self.fake_run({"int8": "crash", "float32": "crash"})):
             self.listen.Listener()._load("base")                         # 组件换了版本：再试一次
         self.assertEqual(len(self.calls), 4)
 
@@ -502,7 +502,7 @@ class ListenProbeTests(unittest.TestCase):
         made = []
         fake = types.ModuleType("faster_whisper")
         fake.WhisperModel = lambda *a, **kw: made.append(kw) or "MODEL"
-        with mock.patch.object(self.listen.subprocess, "run", side_effect=self.fake_run({"int8": "crash", "float32": "ok"})):
+        with mock.patch.object(self.listen, "_run_probe", side_effect=self.fake_run({"int8": "crash", "float32": "ok"})):
             ls = self.listen.Listener()
             self.assertIsNone(ls._broken or None)
             real_import = __import__
@@ -523,10 +523,10 @@ class ListenProbeTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
 
     def test_model_not_ready_is_not_remembered(self):
-        def run(cmd, **kw):
+        def run(cmd, *a, **kw):
             Path(cmd[-1]).write_text(json.dumps({"ok": False, "reason": "下载失败", "transient": True}), encoding="utf-8")
             return mock.Mock(returncode=2, stderr=b"")
-        with mock.patch.object(self.listen.subprocess, "run", side_effect=run):
+        with mock.patch.object(self.listen, "_run_probe", side_effect=run):
             self.assertEqual(self.listen.Listener()._probe("small"), "下载失败")
         self.assertEqual(self.listen._read_probes(), {})
 

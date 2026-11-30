@@ -667,7 +667,89 @@ export function engineEnv(L, env = process.env, extra = {}) {
   return { ...e, PYTHONNOUSERSITE: '1', AIW_DATA_DIR: L.data, AIW_HOME: L.home, ...extra }
 }
 
-// 准备好运行环境，返回 { L, appDir, python, pythonw }。环境已经好了就只做文件检查（不起任何进程）。
+// ---------- 桌宠图片：发布的是压缩包（app/pet/sprites/packed，小视频），装好后解开成精灵图 ----------
+// 解到 <home>\sprites\<压缩包编号>：插件更新了但图片没变就不用再解；软件启动时用环境变量 AIW_SPRITES_DIR 告诉它在哪。
+
+export function spritePack(appDir) {
+  const info = readJson(join(appDir, 'app', 'pet', 'sprites', 'packed', 'packed.json'))
+  return info && typeof info.hash === 'string' && /^[0-9a-f]{16,}$/.test(info.hash) && info.actions ? info : null
+}
+
+// 程序文件里已经有完整的精灵图（不是从 npm 装的）
+export function sheetsPresent(appDir) {
+  const dir = join(appDir, 'app', 'pet', 'sprites')
+  const m = readJson(join(dir, 'manifest.json'))
+  const files = m && m.actions ? Object.values(m.actions).map((a) => a && a.file).filter(Boolean) : []
+  return files.length > 0 && files.every((f) => fs.existsSync(join(dir, f)))
+}
+
+export function spriteDir(L, hash) {
+  return join(L.home, 'sprites', hash.slice(0, 16))
+}
+
+export function spritesReady(dir, hash) {
+  try { return fs.readFileSync(join(dir, '.complete'), 'utf8').trim() === hash } catch { return false }
+}
+
+// 解开（已经解好就什么都不做）。返回解好的文件夹；没有压缩包（老版本）返回 ''。
+// 解不开不算准备环境失败：返回 ''，软件第一次用桌宠时会自己再解一次（见 app/pet/unpack.py），失败原因写进日志。
+export async function unpackSprites({ L, appDir, python, env = process.env, runFn = run, signal, status = () => {} } = {}) {
+  const pack = spritePack(appDir)
+  if (!pack || sheetsPresent(appDir)) return ''          // 从 git / 开发目录装的：原来的精灵图就在，不用解
+  const dir = spriteDir(L, pack.hash)
+  if (spritesReady(dir, pack.hash)) return dir
+  const total = Object.keys(pack.actions).length
+  status({ show: true, text: `正在解压桌宠图片（0/${total}）…`, percent: 0 })
+  let error = ''
+  const onLine = (line) => {
+    let m
+    try { m = JSON.parse(line) } catch { return }
+    if (typeof m.step === 'number' && m.step < (m.total || total)) {
+      status({ text: `正在解压桌宠图片（${m.step + 1}/${m.total || total}）：${m.label || ''}`, percent: Math.round((m.step / (m.total || total)) * 100) })
+    } else if (m.ok === false) {
+      error = String(m.error || '')
+    }
+  }
+  let r
+  try {
+    r = await runFn(python, ['-m', 'app.pet.unpack', '--dest', dir], { cwd: appDir, env: engineEnv(L, env, { PYTHONIOENCODING: 'utf-8' }), signal, onLine, timeoutMs: 10 * 60000 })
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e
+    error = e.message
+  }
+  if (r && r.code === 0 && spritesReady(dir, pack.hash)) {
+    status({ text: '桌宠图片解压好了', percent: 100 })
+    cleanOldSprites(L, basename(dir))
+    return dir
+  }
+  const tail = r ? (r.tail || []).slice(-5).join(' | ') : ''
+  logError(L, `桌宠图片没解压成功（第一次用桌宠时会再试一次）：${error || tail || `退出码 ${r?.code}`}`)
+  return ''
+}
+
+// 以前的版本解开的图片：留最近 2 份（另一个 DeepSeek 可能还在用上一份），其余删掉
+export function cleanOldSprites(L, current, keep = KEEP_APPS) {
+  const root = join(L.home, 'sprites')
+  let names
+  try { names = fs.readdirSync(root) } catch { return [] }
+  const hourAgo = Date.now() - 3600000
+  const old = []
+  for (const n of names) {
+    if (n === current) continue
+    let t
+    try { t = fs.statSync(join(root, n)).mtimeMs } catch { continue }
+    if (n.includes('.tmp-')) { if (t < hourAgo) old.push({ n, t: -1 }) } else old.push({ n, t })
+  }
+  old.sort((a, b) => b.t - a.t)
+  const doomed = old.filter((o) => o.t === -1).concat(old.filter((o) => o.t !== -1).slice(Math.max(0, keep - 1)))
+  const removed = []
+  for (const { n } of doomed) {
+    try { fs.rmSync(join(root, n), { recursive: true, force: true }); removed.push(n) } catch { /* 正在用 */ }
+  }
+  return removed
+}
+
+// 准备好运行环境，返回 { L, appDir, python, pythonw, sprites }。环境已经好了就只做文件检查（不起任何进程）。
 export async function ensureRuntime({ root, config = {}, env = process.env, signal, status = () => {}, runFn = run, fetchFn } = {}) {
   const L = resolveLayout(config, env)
   const miss = missingReason(L.data, L.dataSource)
@@ -698,7 +780,9 @@ export async function ensureRuntime({ root, config = {}, env = process.env, sign
       writeJson(L.stamp, { ok: true, req: want, python: L.python, at: new Date().toISOString() })
     }
     cleanOldApps(L.apps, basename(appDir))
-    return { L, appDir, python: L.python, pythonw: fs.existsSync(L.pythonw) ? L.pythonw : L.python }
+    // 装好依赖以后（要用里面的 ffmpeg 和图片库）：解开桌宠图片。插件更新了、依赖没变时也要看一下
+    const sprites = await unpackSprites({ L, appDir, python: L.python, env, runFn, signal, status })
+    return { L, appDir, python: L.python, pythonw: fs.existsSync(L.pythonw) ? L.pythonw : L.python, sprites }
   } finally {
     release()
   }

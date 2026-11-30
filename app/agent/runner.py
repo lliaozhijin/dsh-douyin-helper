@@ -297,7 +297,7 @@ class Agent(threading.Thread):
         return not self._shutdown
 
     def _ensure_browser(self) -> DouyinBrowser:
-        if self.browser is None or not self.browser.alive():
+        if self.browser is None or not self.browser.alive(fix=True):
             if self.browser:
                 self.browser.stop()
             self.browser = DouyinBrowser()
@@ -551,7 +551,8 @@ class Agent(threading.Thread):
             if self._drain_inbox():
                 self._drain_pending = False
             if self._want_run:
-                Feed(b).open()
+                # 回消息的过程中浏览器可能重开过（b 就是关掉的那个了）：用现在这个
+                Feed(self._ensure_browser()).open()
             return
         due_at, due_dm = self._inbox_due(b, rules)
         if due_at or due_dm:

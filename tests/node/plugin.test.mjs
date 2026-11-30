@@ -377,3 +377,127 @@ test('电脑上找不到 Python 时，用 DeepSeek Harness 桌面版自带的 Py
   assert.equal(list.length, 1)
   assert.match(list[0].replace(/\\/g, '/'), /deepseek harness\/resources\/runtime\/primary-runtime\/dependencies\/python\/python\.exe$/)
 })
+
+test('桌宠图片：装好依赖后解开压缩包（报进度），解好了就不再解；插件更新但图片没变也不再解；图片变了只解图片', async () => {
+  const root = fakeRoot()
+  const packDir = join(root, 'app', 'pet', 'sprites', 'packed')
+  const writePack = (hash) => {
+    fs.mkdirSync(packDir, { recursive: true })
+    fs.writeFileSync(join(packDir, 'packed.json'), JSON.stringify({ format: 'h264-yuv444-side-alpha-v1', hash, actions: { stand: {}, wave: {}, cat: {} } }))
+  }
+  const h1 = 'a'.repeat(40)
+  writePack(h1)
+  const home = join(tmp(), 'home')
+  const L = rt.layout(home)
+  const base = join(tmp(), 'python.exe')
+  fs.writeFileSync(base, '')
+  const fake = fakeRunner(L, { base })
+  const unpacks = []
+  let fail = false
+  const runFn = async (file, args = [], opts = {}) => {
+    if (args[0] === '-m' && args[1] === 'app.pet.unpack') {
+      unpacks.push({ file, args, opts })
+      const dest = args[args.indexOf('--dest') + 1]
+      const hash = JSON.parse(fs.readFileSync(join(opts.cwd, 'app', 'pet', 'sprites', 'packed', 'packed.json'), 'utf8')).hash
+      for (let i = 0; i < 3; i += 1) opts.onLine?.(JSON.stringify({ step: i, total: 3, label: ['站立', '挥手', '逗猫'][i] }))
+      opts.onLine?.('some warning from python')
+      if (fail) { opts.onLine?.(JSON.stringify({ ok: false, error: '找不到 ffmpeg' })); return { code: 1, out: '', err: '', tail: ['x'] } }
+      fs.mkdirSync(dest, { recursive: true })
+      fs.writeFileSync(join(dest, '.complete'), hash)
+      opts.onLine?.(JSON.stringify({ ok: true, dir: dest }))
+      return { code: 0, out: '', err: '', tail: [] }
+    }
+    return fake.runFn(file, args, opts)
+  }
+  const seen = []
+  const r1 = await rt.ensureRuntime({ root, config: { home }, env: { LOCALAPPDATA: tmp() }, runFn, status: (s) => seen.push(s) })
+  assert.equal(unpacks.length, 1)
+  assert.equal(unpacks[0].file, L.python, '用插件自己的 Python（装好的依赖里有 ffmpeg 和图片库）')
+  assert.equal(unpacks[0].opts.cwd, r1.appDir)
+  assert.equal(unpacks[0].opts.env.AIW_DATA_DIR, L.data)
+  assert.equal(r1.sprites, join(home, 'sprites', h1.slice(0, 16)))
+  assert.ok(fake.calls.findIndex((c) => c.args.includes('-r')) >= 0, '先装依赖')
+  const texts = seen.map((s) => s.text || '')
+  assert.ok(texts.includes('正在解压桌宠图片（2/3）：挥手'), texts.join('\n'))
+  assert.ok(texts.includes('桌宠图片解压好了'))
+
+  unpacks.length = 0
+  fake.calls.length = 0
+  seen.length = 0
+  const r2 = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn, status: (s) => seen.push(s) })
+  assert.equal(r2.sprites, r1.sprites)
+  assert.equal(unpacks.length + fake.calls.length, 0, '都好了：什么都不跑')
+  assert.equal(seen.length, 0)
+
+  fs.writeFileSync(join(root, 'app', 'main.py'), 'x = 2\n')           // 插件更新了，图片没变
+  const r3 = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn })
+  assert.notEqual(r3.appDir, r1.appDir)
+  assert.equal(r3.sprites, r1.sprites)
+  assert.equal(unpacks.length + fake.calls.length, 0, '依赖、图片都没变：不装也不解')
+
+  const h2 = 'b'.repeat(40)
+  writePack(h2)                                                          // 图片变了
+  const r4 = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn })
+  assert.equal(unpacks.length, 1)
+  assert.equal(fake.calls.length, 0, '依赖没变：只解图片')
+  assert.equal(r4.sprites, join(home, 'sprites', h2.slice(0, 16)))
+  assert.ok(fs.existsSync(r1.sprites), '上一份先留着（另一个 DeepSeek 可能还在用）')
+
+  // 解不开：不算准备环境失败（软件第一次用桌宠时自己再解），原因写进日志
+  writePack('c'.repeat(40))
+  fail = true
+  const r5 = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn })
+  assert.equal(r5.sprites, '')
+  assert.match(fs.readFileSync(L.log, 'utf8'), /桌宠图片没解压成功.*找不到 ffmpeg/)
+
+  // 从 git 装的（原来的精灵图就在程序文件里）：不用解
+  fail = false
+  unpacks.length = 0
+  const sp = join(root, 'app', 'pet', 'sprites')
+  fs.writeFileSync(join(sp, 'manifest.json'), JSON.stringify({ actions: { stand: { file: 'stand.webp' }, wave: { file: 'wave.webp' } } }))
+  fs.writeFileSync(join(sp, 'stand.webp'), 'x')
+  const r6a = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn })
+  assert.equal(unpacks.length, 1, '少一张就还得解')
+  assert.equal(r6a.sprites, join(home, 'sprites', 'c'.repeat(16)))
+  writePack('d'.repeat(40))
+  fs.writeFileSync(join(sp, 'wave.webp'), 'x')
+  unpacks.length = 0
+  const r6 = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn })
+  assert.equal(r6.sprites, '')
+  assert.equal(unpacks.length, 0)
+
+  // 没有压缩包（老版本的包）：不解
+  fs.rmSync(packDir, { recursive: true })
+  fs.rmSync(join(sp, 'wave.webp'))
+  const r7 = await rt.ensureRuntime({ root, config: { home }, env: {}, runFn })
+  assert.equal(r7.sprites, '')
+  assert.equal(unpacks.length, 0)
+})
+
+test('旧的桌宠图片：留最近两份，没解完的（一小时以前的）删掉', () => {
+  const home = join(tmp(), 'home')
+  const L = rt.layout(home)
+  const root = join(home, 'sprites')
+  const mk = (n, ageMs) => {
+    fs.mkdirSync(join(root, n), { recursive: true })
+    const t = new Date(Date.now() - ageMs)
+    fs.utimesSync(join(root, n), t, t)
+  }
+  mk('cur', 0)
+  mk('prev', 1000)
+  mk('older', 5000)
+  mk('oldest', 9000)
+  mk('cur.tmp-1-2', 2 * 3600000)
+  mk('cur.tmp-3-4', 1000)
+  const removed = rt.cleanOldSprites(L, 'cur').sort()
+  assert.deepEqual(removed, ['cur.tmp-1-2', 'older', 'oldest'])
+  assert.deepEqual(fs.readdirSync(root).sort(), ['cur', 'cur.tmp-3-4', 'prev'])
+})
+
+test('软件和剪映工具都知道桌宠图片解在哪（AIW_SPRITES_DIR）', () => {
+  const L = rt.layout(join(tmp(), 'home'))
+  const cfg = plugin.mcpConfig({ L, appDir: 'C:\\app', python: 'py.exe', sprites: 'C:\\h\\sprites\\abc' }, {})
+  assert.equal(cfg.env.AIW_SPRITES_DIR, 'C:\\h\\sprites\\abc')
+  const none = plugin.mcpConfig({ L, appDir: 'C:\\app', python: 'py.exe', sprites: '' }, {})
+  assert.equal(none.env.AIW_SPRITES_DIR, undefined)
+})

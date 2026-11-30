@@ -2082,10 +2082,16 @@ class Inbox:
         path = self.b.dump("dm_share_unreadable")
         log.warning("%s，页面已保存到 %s（发给开发者就能校准）", why, path)
 
+    # 已经按真实页面校准过的情况（2026-11-30 的群聊列表、群聊消息、引用回复）：不再存页面、不再提示“发给开发者”
+    CALIBRATED = frozenset({"dm_group_list", "dm_quote", "group_chat"})
+
     def _dump_once(self, tag: str, why: str) -> None:
         if tag in Inbox._dumped_tags:
             return
         Inbox._dumped_tags.add(tag)
+        if tag in self.CALIBRATED:
+            log.info("%s（这种页面已经校准过，不用再存）", why)
+            return
         path = self.b.dump(tag)
         log.warning("%s，页面已保存到 %s（发给开发者就能校准）", why, path)
 

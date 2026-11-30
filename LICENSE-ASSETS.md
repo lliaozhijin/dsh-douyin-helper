@@ -8,7 +8,7 @@ Copyright (c) 2026 liaozhijin. 保留所有权利（All rights reserved）。
 
 本项目桌宠女孩（粉裙子小女孩，包括她的 Q 版头像）的外观设计，以及表现她的全部图片、动画和视频，包括但不限于：
 
-- `app/pet/sprites/` 里的精灵图（`*.webp`）
+- `app/pet/sprites/` 里的精灵图（`*.webp`）和它的压缩包（`packed/` 里的小视频），以及装好后解开的精灵图
 - `web/assets/mascot.svg`、`web/assets/mascot.png`（Q 版头像）
 - `assets/app.ico`（软件图标）
 - `桌宠动作/` 里的原始动作视频（不随 npm 包和 git 仓库发布）
@@ -35,7 +35,7 @@ Copyright (c) 2026 liaozhijin. 保留所有权利（All rights reserved）。
 
 The source code and documentation of this project are licensed under the MIT License (see [`LICENSE`](LICENSE)).
 **The desktop-pet character is not.** Its design and every image, animation and video depicting it — including
-`app/pet/sprites/*.webp`, `web/assets/mascot.svg`, `web/assets/mascot.png`, `assets/app.ico`, the source videos in
+`app/pet/sprites/*.webp`, the packed sprite videos in `app/pet/sprites/packed/` (and the sheets unpacked from them), `web/assets/mascot.svg`, `web/assets/mascot.png`, `assets/app.ico`, the source videos in
 `桌宠动作/` and the screenshots in `docs/images/` — are Copyright (c) 2026 liaozhijin, all rights reserved.
 
 You may display them as part of using this software, redistribute the complete software with these files unmodified,

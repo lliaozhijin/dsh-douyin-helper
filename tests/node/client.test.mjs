@@ -174,106 +174,165 @@ test('按模块加载器的格式登记；在设置里加一页“AI也要刷抖
   assert.equal(appended.length, 1)
 })
 
-test('仪表盘：显示她在做什么、今天的数字，点“开始刷抖音”发 invoke(start_agent)', async () => {
+test('控制面板：软件在运行就直接显示完整控制面板（iframe），能放大；页面下面写着作者 liaozhijin', async () => {
   const mini = miniReact()
   const { exp } = loadBundle(mini)
-  const { ctx, regs, calls } = fakeCtx((endpoint, args) => {
+  const { ctx, regs, calls } = fakeCtx((endpoint) => {
     if (endpoint === 'douyinHelper/snapshot') return { ok: true, value: READY }
-    if (endpoint === 'douyinHelper/invoke') return { ok: true, value: { ok: true, data: true } }
-    return { ok: false, error: { code: 'gateway/x', message: 'no' } }
-  })
-  exp.apply(ctx)
-  const Section = regs.find((r) => r.opts.name === 'settings.section').Comp
-  let tree = await mini.render(mini.React.createElement(Section, { close() {} }))
-  const text = textOf(tree)
-  for (const s of ['小抖', '休息中', '开始刷抖音', '今天', '看视频', '12 / 100', '她刚刚在做什么', '09:41', '给一个猫猫视频点了赞', '有 2 条消息等你处理']) {
-    assert.ok(text.includes(s), `仪表盘里应该有“${s}”`)
-  }
-  assert.equal(calls[0].endpoint, 'douyinHelper/snapshot')
-  assert.equal(JSON.stringify(calls[0].args), '{}')   // 对象来自另一个 vm 环境，按 JSON 比
-  button(tree, '开始刷抖音').props.onClick()
-  tree = await mini.render(mini.React.createElement(Section, { close() {} }))
-  assert.ok(calls.some((c) => c.endpoint === 'douyinHelper/invoke' && c.args.action === 'start_agent' && c.args.payload === null))
-  button(tree, '打开完整控制面板').props.onClick()
-  await mini.render(mini.React.createElement(Section, { close() {} }))
-  assert.ok(calls.some((c) => c.args && c.args.action === 'open_panel' && c.args.payload[0] === 'dashboard'))
-  mini.unmount()
-})
-
-test('功能开关：读出设置，改开关和数字后保存，只发改过的项（limits 整个带上）', async () => {
-  const mini = miniReact()
-  const { exp } = loadBundle(mini)
-  const saved = []
-  const { ctx, regs } = fakeCtx((endpoint, args) => {
-    if (endpoint === 'douyinHelper/snapshot') return { ok: true, value: READY }
-    if (args.action === 'get_rules') return { ok: true, value: { ok: true, data: RULES } }
-    if (args.action === 'save_rules') { saved.push(args.payload); return { ok: true, value: { ok: true, data: { ok: true } } } }
     return { ok: true, value: { ok: true, data: true } }
   })
   exp.apply(ctx)
   const Section = regs.find((r) => r.opts.name === 'settings.section').Comp
   const el = mini.React.createElement(Section, { close() {} })
   let tree = await mini.render(el)
-  button(tree, '功能开关').props.onClick()
-  tree = await mini.render(el)
+  const tabs = findAll(tree, (n) => n.tag === 'button' && n.props.role === 'tab').map((n) => textOf(n.children))
+  assert.deepEqual(tabs, ['控制面板', '运行环境'])
+  const frames = findAll(tree, (n) => n.tag === 'iframe')
+  assert.equal(frames.length, 1, '完整控制面板放在 iframe 里')
+  assert.equal(frames[0].props.className, 'aiwd-frame')
+  assert.equal(frames[0].props.src, undefined, 'iframe 不加载别的地址，界面由插件写进去')
   const text = textOf(tree)
-  for (const s of ['刷视频', '刷到广告直接划走', '主人的命令先发确认清单', '每天模型花费上限（元）', '更多设置']) assert.ok(text.includes(s), s)
-  assert.equal(button(tree, '保存').props.disabled, true, '没改东西不能保存')
-  const switches = findAll(tree, (n) => n.tag === 'button' && n.props.role === 'switch')
-  const skipAds = switches.find((n) => n.props['aria-label'] === '刷到广告直接划走')
-  assert.equal(skipAds.props['aria-checked'], 'true')
-  skipAds.props.onClick()
-  const videos = findAll(tree, (n) => n.tag === 'input' && n.props.type === 'number')[0]
-  videos.props.onChange({ target: { value: '50' } })
+  for (const s of ['完整控制面板', '作者：liaozhijin', '插件版本 1.2.0']) assert.ok(text.includes(s), s)
+  assert.ok(!text.includes('打开完整控制面板'), '不用再开单独的窗口')
+  assert.equal(findAll(tree, (n) => n.props && n.props.className === 'aiwd-frame-wrap')[0].props['data-big'], undefined)
+  button(tree, '放大').props.onClick()
   tree = await mini.render(el)
-  assert.equal(button(tree, '保存').props.disabled, false)
-  button(tree, '保存').props.onClick()
-  tree = await mini.render(el)
-  assert.equal(saved.length, 1)
-  const [patch] = saved[0]
-  assert.equal(patch.skip_ads, false)
-  assert.equal(patch.limits.videos, 50)
-  assert.equal(patch.limits.likes, 40, 'limits 里没改的项也带上')
-  assert.deepEqual(Object.keys(patch).sort(), ['limits', 'skip_ads'])
-  mini.unmount()
-})
-
-test('桌宠：读设置、点“摸摸头”；运行环境：能重新启动软件', async () => {
-  const mini = miniReact()
-  const { exp } = loadBundle(mini)
-  const invoked = []
-  const { ctx, regs } = fakeCtx((endpoint, args) => {
-    if (endpoint === 'douyinHelper/snapshot') return { ok: true, value: READY }
-    invoked.push(args)
-    if (args.action === 'get_pet') {
-      return { ok: true, value: { ok: true, data: { settings: { enabled: true, size: 1, chatter: true, sync: true }, status: { running: true },
-        actions: [{ id: 'stand', label: '站立', role: 'idle' }, { id: 'pat', label: '摸头', role: 'click' }, { id: 'balloon', label: '吹气球', role: 'random' }] } } }
-    }
-    return { ok: true, value: { ok: true, data: true } }
-  })
-  exp.apply(ctx)
-  const Section = regs.find((r) => r.opts.name === 'settings.section').Comp
-  const el = mini.React.createElement(Section, { close() {} })
-  let tree = await mini.render(el)
-  button(tree, '桌宠').props.onClick()
-  tree = await mini.render(el)
-  assert.ok(textOf(tree).includes('显示桌宠'))
-  button(tree, '摸摸头').props.onClick()
-  button(tree, '吹气球').props.onClick()
-  tree = await mini.render(el)
-  assert.ok(invoked.some((a) => a.action === 'pet_action' && a.payload[0] === 'pat'))
-  assert.ok(invoked.some((a) => a.action === 'pet_action' && a.payload[0] === 'balloon'))
-  assert.ok(!findAll(tree, (n) => n.tag === 'button' && textOf(n.children) === '站立').length, '站立不是可点的动作')
+  assert.equal(findAll(tree, (n) => n.props && n.props.className === 'aiwd-frame-wrap')[0].props['data-big'], 'true')
+  button(tree, '缩小')
+  assert.deepEqual(calls.map((c) => c.endpoint), ['douyinHelper/snapshot'], '设置页自己只读 snapshot，界面里的按钮由面板自己调')
+  // 运行环境页签：作者也在
   button(tree, '运行环境').props.onClick()
   tree = await mini.render(el)
-  assert.ok(textOf(tree).includes('插件版本 1.2.0'))
-  button(tree, '重新启动软件').props.onClick()
-  await mini.render(el)
-  assert.ok(invoked.some((a) => a.action === 'restart_engine'))
+  assert.equal(findAll(tree, (n) => n.tag === 'iframe').length, 0)
+  assert.ok(textOf(tree).includes('作者：liaozhijin'))
   mini.unmount()
 })
 
-test('运行环境没准备好：仪表盘显示原因和“重试”；后台没加载时提示重启 DeepSeek', async () => {
+test('控制面板：软件没开 / 正在启动 / 正在搬数据 / 在准备运行环境时说清楚；“启动软件”调 restart_engine', async () => {
+  const mini = miniReact()
+  const { exp } = loadBundle(mini)
+  const snap = { ...READY, state: null, engine: { running: false, lastExit: '退出码 1' } }
+  const invoked = []
+  const { ctx, regs } = fakeCtx((endpoint, args) => {
+    if (endpoint === 'douyinHelper/snapshot') return { ok: true, value: snap }
+    invoked.push(args)
+    return { ok: true, value: { ok: true, data: 'started' } }
+  })
+  exp.apply(ctx)
+  const Section = regs.find((r) => r.opts.name === 'settings.section').Comp
+  const el = mini.React.createElement(Section, { close() {} })
+  let tree = await mini.render(el)
+  assert.ok(textOf(tree).includes('软件没在运行'))
+  assert.ok(textOf(tree).includes('上次退出：退出码 1'))
+  assert.equal(findAll(tree, (n) => n.tag === 'iframe').length, 0)
+  button(tree, '启动软件').props.onClick()
+  tree = await mini.render(el)
+  assert.ok(invoked.some((a) => a.action === 'restart_engine'))
+  mini.unmount()
+
+  const { EngineGate } = exp.__test
+  const gate = async (s) => {
+    const m = miniReact()
+    const t = await m.render(m.React.createElement(EngineGate, { snap: s, act: async () => true, busy: false, goEnv() {} }))
+    m.unmount()
+    return textOf(t)
+  }
+  // EngineGate 用的是加载 bundle 时那份“假 React”的 h，换一个 mini 也能画（结构一样）
+  assert.ok((await gate({ ...READY, state: null })).includes('软件正在启动'))
+  assert.ok((await gate({ ...READY, move: { state: 'working', text: '正在复制… 1 MB / 9 MB', percent: 11 } })).includes('正在搬她的数据'))
+  const preparing = await gate({ ...READY, setup: { state: 'working', text: '正在装依赖', percent: 40 } })
+  assert.ok(preparing.includes('正在准备运行环境') && preparing.includes('正在装依赖'))
+})
+
+function panelApi(handler) {
+  const mini = miniReact()
+  const { exp } = loadBundle(mini)
+  const { ctx, calls } = fakeCtx(handler)
+  return { api: exp.__test.makeApi(ctx), calls, t: exp.__test }
+}
+
+test('完整面板调软件：原样转给 douyinHelper/call，软件的回话原样交回界面；出错也给界面一个 { ok:false }', async () => {
+  const { api, calls, t } = panelApi((endpoint, args) => {
+    if (endpoint !== 'douyinHelper/call') return { ok: false, error: { code: 'x', message: '不该调到这里' } }
+    if (args.method === 'boom') return { ok: false, error: { code: 'gateway/handler-failed', message: '软件没开' } }
+    if (args.method === 'bad') return { ok: true, value: { ok: false, error: '找不到这个草稿' } }
+    return { ok: true, value: { ok: true, data: { method: args.method, args: args.args } } }
+  })
+  let closed = false
+  const bridge = t.panelBridge(api, () => closed)
+  assert.equal(JSON.stringify(await bridge('get_state', [])), JSON.stringify({ ok: true, data: { method: 'get_state', args: [] } }))
+  assert.equal(JSON.stringify(await bridge('save_rules', [{ skip_ads: false }])), JSON.stringify({ ok: true, data: { method: 'save_rules', args: [{ skip_ads: false }] } }))
+  assert.equal(calls[0].endpoint, 'douyinHelper/call')
+  assert.equal(JSON.stringify(calls[0].args), JSON.stringify({ method: 'get_state', args: [] }))
+  assert.equal(JSON.stringify(await bridge('bad', [1])), JSON.stringify({ ok: false, error: '找不到这个草稿' }))
+  const boom = await bridge('boom', [])
+  assert.equal(boom.ok, false)
+  assert.equal(boom.error, '软件没开')
+  // 设置页关掉以后：不再回话（界面已经没了，别再动它）
+  closed = true
+  const n = calls.length
+  const late = await Promise.race([bridge('get_state', []), new Promise((r) => setTimeout(() => r('还在等'), 50))])
+  assert.equal(late, '还在等')
+  assert.equal(calls.length, n, '关掉以后不再调软件')
+})
+
+test('完整面板里要选文件的地方：先在 DeepSeek 这边弹窗选好，再把选好的路径交给软件', async () => {
+  const picked = ['D:\\素材\\a.mp4', 'D:\\素材\\b.mp4']
+  const pickReq = []
+  let seq = 0
+  const { api, calls, t } = panelApi((endpoint, args) => {
+    if (endpoint === 'douyinHelper/invoke' && args.action === 'pick_paths') {
+      pickReq.push(args.payload)
+      seq += 1
+      if (seq === 1) return { ok: true, value: { ok: true, data: { pending: true, seq } } }   // 第一次：选得慢，结果从 snapshot 里拿
+      return { ok: true, value: { ok: true, data: { paths: picked, seq } } }
+    }
+    if (endpoint === 'douyinHelper/snapshot') return { ok: true, value: { pick: { open: false, seq: 1, paths: picked, dir: picked[0], cancelled: false, error: '' } } }
+    if (endpoint === 'douyinHelper/call') return { ok: true, value: { ok: true, data: { picked: args.args } } }
+    return { ok: false, error: { code: 'x', message: 'no' } }
+  })
+  const bridge = t.panelBridge(api, () => false)
+  const r = await bridge('tools_pick', ['cut_files'])
+  assert.equal(JSON.stringify(r.data.picked), JSON.stringify(['cut_files', picked]))
+  assert.equal(pickReq[0].mode, 'files')
+  assert.match(pickReq[0].filter, /\*\.mp4/)
+  await bridge('card_bg_upload', [])
+  await bridge('draft_add_files', [7])
+  await bridge('tools_pick', ['jy_exe'])
+  await bridge('tools_pick', ['jy_drafts'])
+  const sent = calls.filter((c) => c.endpoint === 'douyinHelper/call').map((c) => JSON.stringify(c.args))
+  assert.deepEqual(sent, [
+    JSON.stringify({ method: 'tools_pick', args: ['cut_files', picked] }),
+    JSON.stringify({ method: 'card_bg_upload', args: [0, picked] }),
+    JSON.stringify({ method: 'draft_add_files', args: [7, picked] }),
+    JSON.stringify({ method: 'tools_pick', args: ['jy_exe', picked] }),
+    JSON.stringify({ method: 'tools_pick', args: ['jy_drafts', picked] }),
+  ])
+  assert.deepEqual(pickReq.map((p) => p.mode), ['files', 'files', 'files', 'file', 'folder'])
+  assert.match(pickReq[3].filter, /\*\.exe/)
+  assert.match(pickReq[4].title, /剪映草稿/)
+  // 选择窗口打不开：告诉界面原因，不调软件
+  const { api: api2, calls: calls2, t: t2 } = panelApi((endpoint) => {
+    if (endpoint === 'douyinHelper/invoke') return { ok: true, value: { ok: false, error: '已经开着一个选择窗口了' } }
+    return { ok: true, value: { ok: true, data: true } }
+  })
+  const r2 = await t2.panelBridge(api2, () => false)('tools_pick', ['cookies'])
+  assert.equal(r2.ok, false)
+  assert.equal(r2.error, '已经开着一个选择窗口了')
+  assert.equal(calls2.filter((c) => c.endpoint === 'douyinHelper/call').length, 0)
+})
+
+test('完整面板的代码：要选文件的接口都在软件的接口里；界面里没有写在标签上的事件代码', () => {
+  const mini = miniReact()
+  const { exp } = loadBundle(mini)
+  assert.deepEqual(Object.keys(exp.__test.PICKERS).sort(), ['card_bg_upload', 'draft_add_files', 'tools_pick'])
+  assert.ok(SOURCE.includes('function runPanel(window, document, setTimeout, setInterval, clearTimeout, clearInterval)'))
+  assert.ok(!/\son(click|error|load|change|input)="/.test(SOURCE.slice(SOURCE.indexOf('const PANEL_DOC'))), '不能有 onclick="..." 这样的写法（DeepSeek 的页面可能不让运行）')
+  assert.ok(!SOURCE.includes('assets/mascot.svg'), '吉祥物图片已经内嵌')
+  assert.ok(!/\beval\(|new Function\(/.test(SOURCE), '不用 eval')
+})
+
+test('运行环境没准备好：控制面板页签显示原因和“重试”；后台没加载时提示重启 DeepSeek', async () => {
   const mini = miniReact()
   const { exp } = loadBundle(mini)
   const failed = { ...READY, state: null, engine: { running: false }, setup: { state: 'error', text: '没准备好：依赖没装上', detail: ['ERROR: No module named pip'] } }
@@ -352,19 +411,20 @@ test('运行环境 → 数据存放位置：显示现在的位置；“浏览…
   const mv = invoked.find((a) => a.action === 'move_data')
   assert.equal(JSON.stringify(mv.payload), JSON.stringify({ dir: 'D:\\桌宠数据', mode: 'move', deleteOld: true }))
 
-  // 搬的时候：显示进度，按钮都不能点；仪表盘也显示在搬
+  // 搬的时候：显示进度，按钮都不能点；控制面板页签也显示在搬
   snap.move = { state: 'working', text: '正在复制… 10 MB / 120 MB', percent: 8, at: 2 }
   tree = await mini.render(el)
   text = textOf(tree)
   assert.ok(text.includes('正在复制… 10 MB / 120 MB'))
   assert.equal(button(tree, '浏览…').props.disabled, true)
-  button(tree, '仪表盘').props.onClick()
+  button(tree, '控制面板').props.onClick()
   tree = await mini.render(el)
-  assert.ok(textOf(tree).includes('正在搬她的数据'))
+  assert.ok(textOf(tree).includes('正在搬她的数据'), '搬数据的时候控制面板先不打开')
+  assert.equal(findAll(tree, (n) => n.tag === 'iframe').length, 0)
   mini.unmount()
 })
 
-test('数据文件夹找不到了：仪表盘的错误卡片上能直接去换位置；已有数据的文件夹显示“改用那里的数据”', async () => {
+test('数据文件夹找不到了：控制面板页签的错误卡片上能直接去换位置；已有数据的文件夹显示“改用那里的数据”', async () => {
   const mini = miniReact()
   const { exp } = loadBundle(mini)
   const snap = {
@@ -433,7 +493,7 @@ async function openSection(snap, handler, storage) {
   return { mini, el, invoked, exp }
 }
 
-test('有新版本：仪表盘提示“去更新”；一键更新交给 DeepSeek 的插件管理，跳过预发布版，带上镜像和请求号', async () => {
+test('有新版本：控制面板上面提示“去更新”；一键更新交给 DeepSeek 的插件管理，跳过预发布版，带上镜像和请求号', async () => {
   const snap = { ...READY, name: 'dsh-douyin-helper', version: '1.3.0', update: NEWER }
   const storage = memoryStorage()
   const { mini, el, invoked } = await openSection(snap, (endpoint, args) => {

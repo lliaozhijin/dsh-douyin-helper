@@ -159,6 +159,33 @@ def probe_main(argv: list[str]) -> int:
     return 0
 
 
+PROBE_TIMEOUT = 300             # 模型已经下好了，试加载只是读文件 + 转 2 秒声音：5 分钟足够
+PROBE_TIMEOUT_DOWNLOAD = 1800   # 模型还没下（刷视频时顺便听的那条路）：小进程里自己下，给足时间
+
+
+def _run_probe(cmd: list[str], timeout: float, cancelled=lambda: False):
+    """开小进程试加载；等的时候每秒看一眼要不要取消。返回 CompletedProcess（和 subprocess.run 一样）。"""
+    proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+    end = time.time() + timeout
+    try:
+        while True:
+            try:
+                out, err = proc.communicate(timeout=1.0)
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if cancelled():
+                    raise ModelCancelled("取消了") from None
+                if time.time() > end:
+                    raise
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.communicate(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _read_probes() -> dict:
     try:
         d = json.loads(PROBE_FILE.read_text(encoding="utf-8"))
@@ -184,6 +211,132 @@ def bundled_model(size: str) -> Path | None:
     return d if (d / "model.bin").is_file() and (d / "config.json").is_file() else None
 
 
+# ---------- 模型下载（自己下，带进度，能取消） ----------
+# 以前交给 faster-whisper 自己下载：下载没有任何进度，网络慢的时候界面一直停在“听素材里说的话 5%”，
+# 看起来像卡死了（2026-11-30 剪视频一直卡在 5%）；而且是在“试加载”的小进程里下载的，最长要等 30 分钟。
+MODEL_REPO = "Systran/faster-whisper-{size}"
+MODEL_FILES = ("config.json", "tokenizer.json", "vocabulary.txt", "model.bin")   # model.bin 最大，放最后
+MODEL_OPTIONAL = frozenset({"vocabulary.txt"})
+MODEL_MB = {"tiny": 75, "base": 145, "small": 484}
+CHUNK = 256 * 1024
+
+
+class ModelCancelled(RuntimeError):
+    """下载模型的时候你点了取消。"""
+
+
+def model_dir(size: str) -> Path:
+    return WHISPER_DIR / f"faster-whisper-{size}"
+
+
+def _complete(d: Path) -> bool:
+    return all((d / n).is_file() and (d / n).stat().st_size > 0 for n in ("model.bin", "config.json", "tokenizer.json"))
+
+
+def local_model(size: str) -> Path | None:
+    """这台电脑上已经有的模型：安装包自带的 → 我们自己下好的 → 以前 faster-whisper 下载到缓存里的。没有返回 None。"""
+    got = bundled_model(size)
+    if got is not None:
+        return got
+    d = model_dir(size)
+    if _complete(d):
+        return d
+    snaps = WHISPER_DIR / f"models--Systran--faster-whisper-{size}" / "snapshots"
+    try:
+        for snap in sorted(snaps.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+            if _complete(snap):
+                return snap
+    except OSError:
+        pass
+    return None
+
+
+def model_endpoints() -> list[str]:
+    """先问国内镜像（或者你自己设的 HF_ENDPOINT），再问 huggingface.co。"""
+    out = []
+    for ep in (os.environ.get("HF_ENDPOINT") or HF_MIRROR, HF_MIRROR, "https://huggingface.co"):
+        ep = ep.rstrip("/")
+        if ep and ep not in out:
+            out.append(ep)
+    return out
+
+
+def _fetch(url: str, dest: Path, report, cancelled, optional: bool = False) -> bool:
+    """下载一个文件（断了能接着下）。report(已下载字节, 总字节)。optional 的文件 404 就算了。"""
+    import requests
+    part = dest.with_name(dest.name + ".part")
+    have = part.stat().st_size if part.exists() else 0
+    headers = {"User-Agent": "aiWannaTikTok"}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    with requests.get(url, headers=headers, stream=True, timeout=(15, 60), allow_redirects=True) as r:
+        if r.status_code == 404 and optional:
+            return False
+        if r.status_code == 416:                     # 已经下完了
+            part.replace(dest)
+            return True
+        r.raise_for_status()
+        if have and r.status_code != 206:            # 服务器不支持接着下：从头来
+            have = 0
+        total = int(r.headers.get("Content-Length") or 0) + have
+        mode = "ab" if have else "wb"
+        last = 0.0
+        with open(part, mode) as f:
+            done = have
+            for chunk in r.iter_content(CHUNK):
+                if cancelled():
+                    raise ModelCancelled("取消了")
+                if not chunk:
+                    continue
+                f.write(chunk)
+                done += len(chunk)
+                now = time.time()
+                if now - last > 0.5:
+                    last = now
+                    report(done, total)
+        report(done, total or done)
+    part.replace(dest)
+    return True
+
+
+def download_model(size: str, progress=None, cancelled=lambda: False) -> Path:
+    """把模型下载到 data/models/whisper/faster-whisper-<size>。progress(说明, 0～1)。下不下来抛 RuntimeError（写清楚原因）。"""
+    dest = model_dir(size)
+    dest.mkdir(parents=True, exist_ok=True)
+    repo = MODEL_REPO.format(size=size)
+    mb = MODEL_MB.get(size, 145)
+    errors = []
+    for ep in model_endpoints():
+        host = ep.split("//", 1)[-1]
+        try:
+            for name in MODEL_FILES:
+                target = dest / name
+                if target.is_file() and target.stat().st_size > 0:
+                    continue
+
+                def report(done, total, name=name):
+                    if progress is None:
+                        return
+                    if name == "model.bin" and total:
+                        progress(f"下载语音识别模型（第一次要下约 {mb} MB）：{done / 1048576:.0f} / {total / 1048576:.0f} MB",
+                                 min(1.0, done / total))
+                    else:
+                        progress(f"下载语音识别模型（第一次要下约 {mb} MB）：准备文件 {name}", 0.0)
+
+                _fetch(f"{ep}/{repo}/resolve/main/{name}", target, report, cancelled, optional=name in MODEL_OPTIONAL)
+            if _complete(dest):
+                log.info("语音模型 %s 下载好了（%s）", size, host)
+                return dest
+            errors.append(f"{host}：文件不全")
+        except ModelCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{host}：{type(e).__name__} {str(e).splitlines()[0][:100] if str(e) else ''}")
+            log.info("从 %s 下载语音模型没成功：%s", host, errors[-1])
+    raise RuntimeError("语音识别模型下载不下来（" + "；".join(errors)[:300] + "）。检查一下网络或代理，"
+                       "也可以把模型文件夹 faster-whisper-" + size + " 放到 " + str(WHISPER_DIR) + " 里")
+
+
 class Listener:
     def __init__(self):
         self._model = None
@@ -197,10 +350,10 @@ class Listener:
     # ---------- 模型 ----------
     def status(self) -> dict:
         bundled = [s for s in SIZES if bundled_model(s)]
-        have = [s for s in SIZES if s in bundled or (WHISPER_DIR.exists() and any(WHISPER_DIR.glob(f"*faster-whisper-{s}*")))]
+        have = [s for s in SIZES if local_model(s) is not None]      # 下了一半的不算
         return {"installed": installed(), "models": have, "bundled": bundled, "broken": self._broken}
 
-    def _probe(self, size: str) -> str:
+    def _probe(self, size: str, cancelled=lambda: False) -> str:
         """在另一个进程里试着加载模型。返回空字符串 = 可以放心加载（self.compute 设成试出来的精度），否则返回原因。"""
         key = probe_key(size)
         hit = _read_probes().get(key)
@@ -221,11 +374,13 @@ class Listener:
                     pass
             t0 = time.time()
             try:
-                r = subprocess.run(probe_command(size, compute, out), cwd=str(ROOT), capture_output=True,
-                                   timeout=300 if bundled_model(size) else 1800, creationflags=NO_WINDOW)
+                r = _run_probe(probe_command(size, compute, out),
+                               PROBE_TIMEOUT if local_model(size) is not None else PROBE_TIMEOUT_DOWNLOAD, cancelled)
                 code = r.returncode
             except subprocess.TimeoutExpired:
                 return "试着加载语音模型太久没反应（这次先不听，下次启动再试）"
+            except ModelCancelled:
+                return "取消了"
             except Exception as e:  # noqa: BLE001 —— 连小进程都开不了：不试了，直接在软件里加载（和以前一样）
                 log.info("没能开小进程试语音模型（%s），直接加载", e)
                 self.compute = COMPUTE_TYPES[0]
@@ -259,14 +414,38 @@ class Listener:
         _save_probe(key, {"ok": False, "reason": reason})
         return reason
 
-    def _load(self, size: str):
+    def prepare(self, size: str = "base", progress=None, cancelled=lambda: False):
+        """剪视频 / 导出文案之前：把语音模型准备好，每一步都报进度（progress(说明, 0～1)），能取消。
+        返回加载好的模型；用不了抛 RuntimeError（写清楚原因）。"""
+        say = progress or (lambda text, frac: None)
+        size = size if size in SIZES else "base"
+        if self._model is not None and self._size == size:
+            return self._model
+        if not installed():
+            raise RuntimeError("没装语音识别组件 faster-whisper：在 DeepSeek 设置 → AI也要刷抖音 → 运行环境里点“重新启动软件”，"
+                               "或者重装插件让它补装")
+        if local_model(size) is None:
+            say(f"下载语音识别模型（第一次要下约 {MODEL_MB.get(size, 145)} MB）", 0.0)
+            try:
+                download_model(size, say, cancelled)
+            except ModelCancelled:
+                raise RuntimeError("取消了") from None
+        say("检查语音组件能不能在这台电脑上用（第一次要十几秒）", 0.9)
+        model = self._load(size, cancelled=cancelled)
+        if model is None:
+            raise RuntimeError(self._broken or "语音模型没准备好")
+        say("语音识别模型准备好了", 1.0)
+        return model
+
+    def _load(self, size: str, cancelled=lambda: False):
         size = size if size in SIZES else "base"
         if self._model is not None and self._size == size:
             return self._model
         if self._broken:
             return None
         if self.probe and "faster_whisper" not in sys.modules and installed():
-            reason = self._probe(size)
+            # 剪视频、导出文案会先用 prepare() 带进度把模型下好；刷视频时顺便听的那条路还是让小进程自己下（后台的，没人看着）
+            reason = self._probe(size, cancelled)
             if reason:
                 self._broken = reason
                 log.warning("听不了视频的声音：%s", reason)
@@ -283,14 +462,14 @@ class Listener:
         try:
             WHISPER_DIR.mkdir(parents=True, exist_ok=True)
             t0 = time.time()
-            local = bundled_model(size)
+            local = local_model(size)
             if local is not None:
-                # 安装包里自带：直接用，不联网
+                # 安装包里自带 / 已经下好了：直接用，不联网
                 self._model = WhisperModel(str(local), device="cpu", compute_type=compute, local_files_only=True)
             else:
                 self._model = WhisperModel(size, device="cpu", compute_type=compute, download_root=str(WHISPER_DIR))
             self._size = size
-            log.info("语音模型 %s 准备好了（%s，%.1f 秒）", size, "软件自带" if local is not None else "已下载",
+            log.info("语音模型 %s 准备好了（%s，%.1f 秒）", size, "软件自带" if bundled_model(size) is not None else "已下载",
                      time.time() - t0)
         except Exception as e:  # noqa: BLE001
             self._broken = f"语音模型 {size} 没准备好：{str(e).splitlines()[0][:120]}"

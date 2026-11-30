@@ -129,19 +129,33 @@ def control_word(text: str) -> str:
 JOB_NAMES = {"video": "下载视频", "text": "导出文案", "cut": "剪视频", "voiceover": "文案配音", "make": "剪映出成片"}
 
 
+def _step_of(j: dict) -> str:
+    """分了几大步的任务（剪视频）：“第 2/6 步 准备语音识别模型”。没分步返回空。"""
+    steps = j.get("steps") or []
+    for i, x in enumerate(steps):
+        if isinstance(x, dict) and x.get("state") == "active":
+            return f"第 {i + 1}/{len(steps)} 步 {x.get('label') or ''}".strip()
+    return ""
+
+
 def job_line(j: dict) -> str:
-    """“文案配音《猫咪冷知识》（在剪映里：选音色，45%，已暂停）”。"""
+    """“文案配音《猫咪冷知识》（在剪映里：选音色，45%，已暂停）”；
+    分步的：“剪视频《口播.mp4》（第 2/6 步 准备语音识别模型：下载 72 / 145 MB，12%）”。"""
     title = str(j.get("title") or "").strip()
     stage = str(j.get("stage") or "").strip()
-    bits = [x for x in (stage[:30], f"{int(round(float(j.get('progress') or 0) * 100))}%",
+    step = _step_of(j)
+    if step:
+        stage = f"{step}：{stage}" if stage and not stage.startswith(step.split(" ", 2)[-1]) else step
+    bits = [x for x in (stage[:60 if step else 30], f"{int(round(float(j.get('progress') or 0) * 100))}%",
                         "已暂停" if j.get("paused") else "") if x]
     return f"{JOB_NAMES.get(j.get('kind'), '一件事')}" + (f"《{title[:20]}》" if title else "") + f"（{'，'.join(bits)}）"
 
 
 def job_short(j: dict) -> str:
-    """“文案配音 40%”（暂停着的加上“已暂停”）：回主人时只说这么多。"""
+    """“文案配音 40%”（暂停着的加上“已暂停”）：回主人时只说这么多；分步的带上到第几步了。"""
     pct = int(round(float(j.get("progress") or 0) * 100))
-    return f"{JOB_NAMES.get(j.get('kind'), '上一件事')} {pct}%" + ("，已暂停" if j.get("paused") else "")
+    step = _step_of(j)
+    return f"{JOB_NAMES.get(j.get('kind'), '上一件事')} {pct}%" + (f"（{step}）" if step else "") + ("，已暂停" if j.get("paused") else "")
 
 
 def start_ack(ctx) -> str:

@@ -548,8 +548,15 @@ function userAvatar(m, size = 44) {
   const src = m.user && m.user.avatar;
   if (!src) return `<span class="letter" aria-hidden="true">${letter}</span>`;
   return `<span class="u-avatar" style="width:${size}px;height:${size}px" aria-hidden="true">
-    <img src="${esc(src)}" alt="" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('broken');this.remove()"><b>${letter}</b></span>`;
+    <img src="${esc(src)}" alt="" referrerpolicy="no-referrer"><b>${letter}</b></span>`;
 }
+/* 头像图片加载失败：换成名字首字（不用写在标签里的 onerror，放进 DeepSeek 设置页里也能用） */
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== "IMG" || !img.parentNode || !img.parentNode.classList || !img.parentNode.classList.contains("u-avatar")) return;
+  img.parentNode.classList.add("broken");
+  img.remove();
+}, true);
 
 function displayName(m) {
   return (m.user && m.user.nickname) || m.user_name || "";
@@ -1842,6 +1849,28 @@ async function refresh() {
 /* ---------- 其他功能：下载无水印视频、导出视频文案 ---------- */
 const JOB_STATUS = { queued: ["neutral", "排队中"], running: ["warn", "进行中"] };
 
+function fmtSecs(n) {
+  n = Math.max(0, Math.floor(Number(n) || 0));
+  const m = Math.floor(n / 60), r = n % 60;
+  return m ? `${m} 分 ${r} 秒` : `${r} 秒`;
+}
+
+/* 任务做到哪一步了：分了几大步的（剪视频）一步步列出来，做完的打勾、正在做的写清楚在做什么、做了多久；
+   没分步的就写这一小步在做什么，做得久了也写出来（看得出没卡死） */
+function jobSteps(j) {
+  const steps = j.steps || [];
+  if (!steps.length) {
+    return `<p class="hint" style="margin:0">${esc(j.stage)}${j.stage_secs > 20 ? `（这一步已经 ${fmtSecs(j.stage_secs)}）` : ""}</p>`;
+  }
+  const cur = steps.findIndex((x) => x.state === "active");
+  return `<ol class="job-steps" aria-label="进度">${steps.map((x, i) => `<li class="job-step ${esc(x.state)}"${x.state === "active" ? ' aria-current="step"' : ""}>
+      <span class="job-step-dot" aria-hidden="true">${x.state === "done" ? "✓" : x.state === "failed" ? "!" : i + 1}</span>
+      <span>${esc(x.label)}</span>
+      ${x.state === "active" ? `<small>${esc(j.stage)}${x.secs > 20 ? ` · 这一步已经 ${fmtSecs(x.secs)}` : ""}</small>` : ""}
+    </li>`).join("")}</ol>
+    <p class="hint" style="margin:0">${cur >= 0 ? `第 ${cur + 1} / ${steps.length} 步 · ` : ""}一共已经 ${fmtSecs(j.elapsed)}</p>`;
+}
+
 /* 只显示排队中、正在做的任务：做完了进度条就消失（不留记录） */
 function jobRows(kinds) {
   const jobs = ((S.tools && S.tools.jobs) || []).filter((j) => kinds.includes(j.kind) && JOB_STATUS[j.status]);
@@ -1853,7 +1882,7 @@ function jobRows(kinds) {
         <span class="job-title" title="${esc(j.url)}">${esc(j.title || j.url)}</span>
         ${jobButtons(j)}</div>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(j.progress * 100)}" aria-label="${esc(j.stage)}"><i style="width:${Math.max(3, Math.round(j.progress * 100))}%"></i></div>
-      <p class="hint" style="margin:0">${esc(j.stage)}</p>
+      ${jobSteps(j)}
     </li>`;
   }).join("")}</ul>`;
 }
@@ -1872,7 +1901,8 @@ function jianyingBusy() {
   if (!jobs.length) return "";
   return jobs.map((j) => `<div class="alert" role="status" style="flex-wrap:wrap">
       <span style="flex:1 1 320px"><b>${j.paused ? "已暂停" : "正在使用剪映处理"}</b>：${esc(TOOL_KIND[j.kind] || "任务")}${j.title ? `《${esc(j.title)}》` : ""}${j.who ? `（主人 ${esc(j.who)} 让她做的）` : ""}<br>
-        <small>${esc(j.stage || "")}（${Math.round((j.progress || 0) * 100)}%）</small></span>
+        <small>${esc(j.stage || "")}（${Math.round((j.progress || 0) * 100)}%）</small>
+        ${(j.steps || []).length ? jobSteps(j) : ""}</span>
       <span style="display:flex;gap:8px">${jobButtons(j)}</span>
     </div>`).join("") + `<p class="hint" style="margin:0">暂停：要在电脑上点剪映的那几步先不做，她不再抢你的鼠标键盘，点“继续”才接着做（导出文案、转文字这些后台的事照常做）。终止：这次任务直接结束。她刷视频、回消息都不受影响；这时主人再下新命令，她会告诉主人还有事在做，做完再说。</p>`;
 }

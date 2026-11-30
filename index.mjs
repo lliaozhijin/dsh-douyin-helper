@@ -28,7 +28,7 @@ import { ensureRuntime, engineEnv, killTree, logError, resolveLayout } from './p
 import { checkTarget, clearPointer, copyTree, fmtBytes, hasData, markData, missingReason, removeTree, samePath, writePointer } from './plugin/datadir.mjs'
 import { Progress } from './plugin/progress.mjs'
 import { CHECK_DELAY_MS, CHECK_EVERY_MS, checkLatest } from './plugin/update.mjs'
-import { ENGINE_ACTIONS, HOST_ACTIONS, asArgs, callEngine, loadServiceBase, makeServiceClass, slimState } from './plugin/panel.mjs'
+import { ENGINE_ACTIONS, HOST_ACTIONS, METHOD_NAME, asArgs, callEngine, loadServiceBase, makeServiceClass, panelTimeout, slimState } from './plugin/panel.mjs'
 
 export const name = 'dsh-douyin-helper'
 
@@ -65,7 +65,7 @@ export function mcpConfig(rt, env = process.env) {
     command: rt.python,
     args: ['-m', 'app.mcp.jianying_server'],
     cwd: rt.appDir,
-    env: { ...pass, AIW_DSH: '1', AIW_DATA_DIR: rt.L.data, AIW_HOME: rt.L.home, PYTHONIOENCODING: 'utf-8', PYTHONNOUSERSITE: '1' },
+    env: { ...pass, AIW_DSH: '1', AIW_DATA_DIR: rt.L.data, AIW_HOME: rt.L.home, PYTHONIOENCODING: 'utf-8', PYTHONNOUSERSITE: '1', ...(rt.sprites ? { AIW_SPRITES_DIR: rt.sprites } : {}) },
     toolCallTimeoutMs: 1800000,          // 出一条成片可能要十几分钟
     failOnStartupError: false,
     reconnect: { enabled: true, initialDelayMs: 1000, maxDelayMs: 30000 },
@@ -97,7 +97,8 @@ async function mountJianying(ctx, rt, L, alive, importMod = () => import(MCP_CLI
   }
 }
 
-// 弹出 Windows 的“选择文件夹”窗口（PowerShell + WinForms），把选中的路径用 UTF-8 写到标准输出
+// 弹出 Windows 的“选择文件夹 / 选择文件”窗口（PowerShell + WinForms，窗口放在最前面），把选中的路径（一行一个）用 UTF-8 写到标准输出。
+// 选什么由环境变量决定：AIW_PICK_MODE（folder / file / files）、AIW_PICK_FILTER（“说明|*.mp4;*.mov|…”）、AIW_PICK_TITLE、AIW_PICK_INIT
 export const PICK_FOLDER_PS = `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -112,14 +113,26 @@ $owner.Size = New-Object System.Drawing.Size(1, 1)
 $owner.Opacity = 0
 $owner.Show()
 $owner.Activate()
-$d = New-Object System.Windows.Forms.FolderBrowserDialog
-$d.Description = '选一个文件夹放她的数据（记忆、抖音登录状态、草稿）'
-$d.ShowNewFolderButton = $true
-if ($env:AIW_PICK_INIT -and (Test-Path -LiteralPath $env:AIW_PICK_INIT)) { $d.SelectedPath = $env:AIW_PICK_INIT }
-$r = $d.ShowDialog($owner)
+$mode = $env:AIW_PICK_MODE
+if (-not $mode) { $mode = 'folder' }
+$picked = @()
+if ($mode -eq 'folder') {
+  $d = New-Object System.Windows.Forms.FolderBrowserDialog
+  $d.Description = if ($env:AIW_PICK_TITLE) { $env:AIW_PICK_TITLE } else { '选一个文件夹放她的数据（记忆、抖音登录状态、草稿）' }
+  $d.ShowNewFolderButton = $true
+  if ($env:AIW_PICK_INIT -and (Test-Path -LiteralPath $env:AIW_PICK_INIT)) { $d.SelectedPath = $env:AIW_PICK_INIT }
+  if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $picked = @($d.SelectedPath) }
+} else {
+  $d = New-Object System.Windows.Forms.OpenFileDialog
+  if ($env:AIW_PICK_TITLE) { $d.Title = $env:AIW_PICK_TITLE }
+  if ($env:AIW_PICK_FILTER) { $d.Filter = $env:AIW_PICK_FILTER }
+  $d.Multiselect = ($mode -eq 'files')
+  if ($env:AIW_PICK_INIT -and (Test-Path -LiteralPath $env:AIW_PICK_INIT)) { $d.InitialDirectory = $env:AIW_PICK_INIT }
+  if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $picked = @($d.FileNames) }
+}
 $owner.Close()
-if ($r -eq [System.Windows.Forms.DialogResult]::OK) {
-  $b = [System.Text.Encoding]::UTF8.GetBytes($d.SelectedPath)
+if ($picked.Count -gt 0) {
+  $b = [System.Text.Encoding]::UTF8.GetBytes(($picked -join [char]10))
   $o = [Console]::OpenStandardOutput()
   $o.Write($b, 0, $b.Length)
   $o.Flush()
@@ -159,7 +172,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
     setup: { state: 'starting', text: '正在检查运行环境…', percent: null, error: '', detail: [], at: Date.now() },
     engine: { running: false, pid: 0, startedAt: 0, restarts: 0, lastExit: '' },
     move: { state: 'idle', text: '', percent: null, error: '', from: '', to: '', at: 0 },
-    pick: { open: false, seq: 0, dir: '', cancelled: false, error: '' },
+    pick: { open: false, seq: 0, dir: '', paths: [], cancelled: false, error: '' },
     update: { state: 'idle', current: PKG_VERSION, latest: '', newer: false, publishedAt: '', matureAt: '', notes: [], error: '', checkedAt: 0, registry: '' },
   }
   let abort = new AbortController()
@@ -194,7 +207,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
       cwd: cmd.cwd,
       windowsHide: false,
       stdio: 'ignore',
-      env: engineEnv(L, env, { AIW_DSH: '1', AIW_PARENT_PID: String(process.pid), AIW_STOP_FILE: stopFile, AIW_CONTROL_TOKEN: token }),
+      env: engineEnv(L, env, { AIW_DSH: '1', AIW_PARENT_PID: String(process.pid), AIW_STOP_FILE: stopFile, AIW_CONTROL_TOKEN: token, ...(r.sprites ? { AIW_SPRITES_DIR: r.sprites } : {}) }),
     })
     child = c
     c._aiwStopFile = stopFile
@@ -373,11 +386,13 @@ export function createHelper(ctx, config = {}, deps = {}) {
 
   // “浏览…”：弹出选择文件夹的窗口。用户可能要选很久：等 15 秒还没选好就先返回 pending，
   // 设置页再从 snapshot().pick 里等结果（远程调用通道不一定允许一直等）
-  const pickFolder = async (initial, waitMs = deps.pickWaitMs ?? 15000) => {
+  const pickFolder = (initial, waitMs) => pickPaths({ mode: 'folder', initial }, waitMs)
+
+  const pickPaths = async (spec = {}, waitMs = deps.pickWaitMs ?? 15000) => {
     const pk = state.pick
     if (!picking) {
       pk.seq += 1
-      Object.assign(pk, { open: true, dir: '', cancelled: false, error: '' })
+      Object.assign(pk, { open: true, dir: '', paths: [], cancelled: false, error: '' })
       picking = new Promise((resolve) => {
         const cmd = pickFolderCommand()
         let out = Buffer.alloc(0)
@@ -385,7 +400,13 @@ export function createHelper(ctx, config = {}, deps = {}) {
         try {
           c = spawnFn(cmd.file, cmd.args, {
             windowsHide: false, detached: true, stdio: ['ignore', 'pipe', 'ignore'],
-            env: { ...env, AIW_PICK_INIT: String(initial || L.data || '') },
+            env: {
+              ...env,
+              AIW_PICK_MODE: ['folder', 'file', 'files'].includes(spec.mode) ? spec.mode : 'folder',
+              AIW_PICK_FILTER: String(spec.filter || '').slice(0, 400),
+              AIW_PICK_TITLE: String(spec.title || '').slice(0, 120),
+              AIW_PICK_INIT: String(spec.initial || (spec.mode && spec.mode !== 'folder' ? '' : L.data) || ''),
+            },
           })
         } catch (e) {
           resolve({ error: `打不开选择文件夹的窗口：${e.message}` })
@@ -394,11 +415,11 @@ export function createHelper(ctx, config = {}, deps = {}) {
         c.stdout?.on('data', (b) => { out = Buffer.concat([out, Buffer.from(b)]) })
         c.on('error', (e) => resolve({ error: `打不开选择文件夹的窗口：${e.message}` }))
         c.on('exit', () => {
-          const dir = out.toString('utf8').trim()
-          resolve(dir ? { dir } : { cancelled: true })
+          const paths = out.toString('utf8').split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+          resolve(paths.length ? { dir: paths[0], paths } : { cancelled: true })
         })
       }).then((r) => {
-        Object.assign(pk, { open: false, dir: r.dir || '', cancelled: !!r.cancelled, error: r.error || '' })
+        Object.assign(pk, { open: false, dir: r.dir || '', paths: r.paths || [], cancelled: !!r.cancelled, error: r.error || '' })
         return r
       }).finally(() => { picking = null })
     }
@@ -408,6 +429,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
     clearTimeout(timer)
     if (!r) return { ok: true, data: { pending: true, seq } }
     if (r.error) return { ok: false, error: r.error }
+    if (spec.mode && spec.mode !== 'folder') return { ok: true, data: r.paths ? { paths: r.paths, seq } : { paths: [], cancelled: true, seq } }
     return { ok: true, data: r.dir ? { dir: r.dir, seq } : { dir: '', cancelled: true, seq } }
   }
 
@@ -468,7 +490,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
       home: L.home,
       data: dataInfo(),
       move: { ...state.move },
-      pick: { ...state.pick },
+      pick: { ...state.pick, paths: [...state.pick.paths] },
       setup: { ...state.setup, detail: [...state.setup.detail] },
       engine: { ...state.engine },
       control: false,
@@ -490,6 +512,11 @@ export function createHelper(ctx, config = {}, deps = {}) {
     if (HOST_ACTIONS.has(action)) {
       const p = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : (Array.isArray(payload) ? payload[0] || {} : {})
       if (action === 'pick_folder') return pickFolder(p.initial)
+      if (action === 'pick_paths') return pickPaths({ mode: p.mode, filter: p.filter, title: p.title, initial: p.initial })
+      if (action === 'panel_font') {
+        // 完整控制面板用的卡通字体（iframe 里没法按相对路径加载）：按 base64 给一次
+        try { return { ok: true, data: fs.readFileSync(join(ROOT, 'web', 'assets', 'fonts', 'ZCOOLKuaiLe-Regular.ttf')).toString('base64') } } catch { return { ok: false, error: '没有卡通字体' } }
+      }
       if (action === 'check_data_dir') {
         const r = await checkData(p.dir)
         return r.ok ? { ok: true, data: r } : r
@@ -524,6 +551,17 @@ export function createHelper(ctx, config = {}, deps = {}) {
     return offline ? { ok: false, error: '软件还在启动，等几秒再试' } : rest
   }
 
+  // 完整控制面板（设置页里的 iframe）调软件：原样转过去，能调哪些由软件那边（app/control.py 的 ALLOWED）决定
+  const call = async (method, args) => {
+    method = String(method || '')
+    if (!METHOD_NAME.test(method)) return { ok: false, error: `不认识的操作：${method.slice(0, 40)}` }
+    if (moving) return { ok: false, error: '正在搬数据，她先歇一会儿' }
+    if (!child) return { ok: false, error: state.setup.state === 'ready' ? '软件没在运行，到“运行环境”里点“重新启动软件”' : '运行环境还没准备好' }
+    const r = await callEngine(L.data, token, method, Array.isArray(args) ? args : asArgs(args), panelTimeout(method))
+    const { offline, ...rest } = r
+    return offline ? { ok: false, error: '软件还在启动，等几秒再试' } : rest
+  }
+
   // 在 DeepSeek 的设置里加上“AI也要刷抖音”这一页（浏览器那半边在 lib/client.js）
   const registerPanel = async () => {
     let Service
@@ -539,7 +577,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
     }
     if (disposed || typeof ctx?.plugin !== 'function') return false
     try {
-      ctx.plugin(makeServiceClass(Service, { snapshot, invoke }))
+      ctx.plugin(makeServiceClass(Service, { snapshot, invoke, call }))
       return true
     } catch (e) {
       logError(L, `设置页没挂上：${e.message}`)
@@ -557,7 +595,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
   }
 
   return {
-    L, state, boot, stop, snapshot, invoke, registerPanel, start, stopEngine, moveData, checkData,
+    L, state, boot, stop, snapshot, invoke, call, registerPanel, start, stopEngine, moveData, checkData,
     get child() { return child }, get token() { return token }, get moving() { return moving }, get mcp() { return mcp },
   }
 }
