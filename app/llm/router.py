@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from ..db import Database
+from . import dshkey
 from .client import LLMError, LLMResult, chat, model_can_see
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,11 @@ class Router:
             # 没单独配置的任务，借用“写回复”的模型
             cfg = tasks.get("write") or {}
             pid, model = cfg.get("provider"), cfg.get("model")
+        if (not pid or not model) and dshkey.get():
+            # 插件版：还没分配就先用 DeepSeek Harness 自己的 DeepSeek
+            p = self.db.provider(dshkey.DEEPSEEK_ID)
+            if p:
+                return p, (list(p.get("models") or []) or [dshkey.DEFAULT_MODEL])[0]
         if not pid or not model:
             raise LLMError("还没有在“模型与 API Key”里给任务分配模型")
         p = self.db.provider(pid)

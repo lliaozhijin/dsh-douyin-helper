@@ -491,8 +491,8 @@ class SpritePackTests(unittest.TestCase):
         from PIL import Image
         sys.path.insert(0, str(ROOT / "tools" / "pet_sprites"))
         from pack import cells_of, psnr
-        self.assertEqual(self.steps[0][:2], (0, 9))
-        self.assertEqual(self.steps[-1][:2], (9, 9))
+        self.assertEqual(self.steps[0][:2], (0, 10))
+        self.assertEqual(self.steps[-1][:2], (10, 10))
         self.assertTrue(self.U.is_ready(self.out, self.info, self.m))
         if not self.U.has_sheets(self.src, self.m):
             self.skipTest("这台电脑上没有原来的精灵图（只有压缩包）")

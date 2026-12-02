@@ -53,13 +53,50 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def exe_name(pid: int) -> str:
+    """这个进程是哪个程序（文件名，小写）；查不到返回空。Windows 才查得到，别的系统返回空。"""
+    if sys.platform != "win32" or pid <= 0:
+        return ""
+    if pid == os.getpid():
+        return Path(sys.executable).name.lower()
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                   ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        h = k32.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            n = wintypes.DWORD(1024)
+            if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                return ""
+            return Path(buf.value).name.lower()
+        finally:
+            k32.CloseHandle(h)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def holder(path: Path = LOCK_FILE) -> dict | None:
-    """现在谁拿着锁（锁作废了返回 None，顺手删掉）。"""
+    """现在谁拿着锁（锁作废了返回 None，顺手删掉）。
+    拿锁的进程不在了算作废；进程号被系统分给了别的程序（拿锁的崩了以后，Windows 会重用进程号）也算作废——
+    不然后来的活会一直等一个跟剪映无关的程序，等满 2 小时才报错。"""
     try:
         d = json.loads(path.read_text("utf-8"))
     except (OSError, ValueError):
         return None
-    if not pid_alive(int(d.get("pid") or 0)):
+    pid = int(d.get("pid") or 0)
+    alive = pid_alive(pid)
+    if alive and d.get("exe"):
+        now = exe_name(pid)
+        alive = not now or now == str(d["exe"]).lower()
+    if not alive:
         try:
             path.unlink()
         except OSError:
@@ -76,8 +113,8 @@ def try_acquire(what: str, path: Path = LOCK_FILE) -> bool:
     except FileExistsError:
         return False
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"pid": os.getpid(), "what": what[:120], "since": time.strftime("%Y-%m-%d %H:%M:%S")}, f,
-                  ensure_ascii=False)
+        json.dump({"pid": os.getpid(), "exe": Path(sys.executable).name.lower(), "what": what[:120],
+                   "since": time.strftime("%Y-%m-%d %H:%M:%S")}, f, ensure_ascii=False)
     return True
 
 

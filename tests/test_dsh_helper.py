@@ -33,10 +33,10 @@ class SpriteTests(unittest.TestCase):
         from app.pet.sprite import Sprites
         self.sp = Sprites()
 
-    def test_manifest_has_all_nine_actions_and_files(self):
+    def test_manifest_has_all_ten_actions_and_files(self):
         m = self.sp.m
         want = {"stand": "idle", "pat": "click", "struggle": "drag", "balloon": "random", "cat": "random",
-                "sleep": "random", "wave": "random", "listen": "random", "computer": "random"}
+                "sleep": "random", "wave": "random", "listen": "random", "computer": "random", "walk": "walk"}
         self.assertEqual({k: v["role"] for k, v in m["actions"].items()}, want)
         for aid, e in m["actions"].items():
             f = self.sp.sheets / e["file"]

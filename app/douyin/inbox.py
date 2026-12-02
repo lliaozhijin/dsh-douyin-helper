@@ -745,10 +745,21 @@ class Inbox:
             pass
         cancel.sleep(0.5)
 
-    def _notice_rows(self, wait_s: float = 6.0) -> list:
+    NOTICE_HEAD = ("互动消息", "全部消息", "通知")
+
+    def _notice_loading(self, panel_text: str) -> bool:
+        """面板开着但里面只有标题（中间转着加载的小圆点）：通知还在加载。"""
+        rest = panel_text or ""
+        for w in self.NOTICE_HEAD:
+            rest = rest.replace(w, "")
+        return "加载中" in rest or len(re.sub(r"\s+", "", rest)) < 6
+
+    def _notice_rows(self, wait_s: float = 6.0, loading_s: float = 20.0) -> list:
         """面板刚打开时通知还在加载：等通知出来再读（原来一打开就读，经常读到 0 条）。
-        面板里明确写着没有消息，或者等够了时间，才算没有。"""
-        end = time.time() + wait_s
+        面板里明确写着没有消息才算没有；还转着加载的小圆点就多等一会儿（最多 loading_s 秒），
+        还不出来就关掉面板重新打开一次再等（2026-12-02：网络慢时 6 秒还在转圈，就当成了“没读到”）。"""
+        start = time.time()
+        reopened = False
         while True:
             rows = self.b.find_all("notice_item")[:40]
             if rows:
@@ -756,8 +767,20 @@ class Inbox:
             panel_text = self.b.text_of(self.b.find("notice_panel", timeout=300), 300)
             self._notice_blank = any(w in panel_text for w in
                                      as_list(self.b.sel.get("notice_empty_text") or ["暂无消息", "暂无通知"]))
-            if self._notice_blank or time.time() >= end:
+            if self._notice_blank:
                 return []
+            limit = loading_s if self._notice_loading(panel_text) else wait_s
+            if time.time() - start >= limit:
+                if reopened:
+                    return []
+                reopened = True
+                log.info("通知面板等了 %d 秒还没出来：关掉重新打开一次", int(time.time() - start))
+                self.close_notice_panel()
+                self.b.pause(1.0, 2.0)
+                if not self.open_notice_panel():
+                    return []
+                start = time.time()
+                continue
             cancel.sleep(0.5)
 
     def close_notice_panel(self) -> None:

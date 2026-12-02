@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 import requests
 
 from .. import cancel
-from .. import crypto
 from ..defaults import ANTHROPIC_VERSION
+from .dshkey import provider_key
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ def _sniff_media_type(img: bytes) -> str:
 
 def _anthropic(p: dict, model: str, system: str, user_text: str, images: list[bytes],
                max_tokens: int, temperature: float) -> LLMResult:
-    key = crypto.decrypt(p.get("api_key_enc", ""))
+    key = provider_key(p)
     if not key:
         raise LLMError(f"{p['name']} 还没有填写 API Key")
     base = (p.get("base_url") or "https://api.anthropic.com").rstrip("/")
@@ -107,7 +107,7 @@ def _anthropic(p: dict, model: str, system: str, user_text: str, images: list[by
 
 def _openai(p: dict, model: str, system: str, user_text: str, images: list[bytes],
             max_tokens: int, temperature: float) -> LLMResult:
-    key = crypto.decrypt(p.get("api_key_enc", ""))
+    key = provider_key(p)
     if not key:
         raise LLMError(f"{p['name']} 还没有填写 API Key")
     base = (p.get("base_url") or "").rstrip("/")

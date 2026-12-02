@@ -1,4 +1,5 @@
-"""桌宠的“脑子”：平时站着循环；待机一会儿自己随机做个动作；被点摸头、被拖挣扎；抖音那边发生的事冒一句话。
+"""桌宠的“脑子”：平时站着循环；待机一会儿自己走一走（脚下够宽的话）或者随机做个动作；被点摸头、被拖挣扎；
+抖音那边发生的事冒一句话。
 
 这里不碰窗口（窗口在 host.py），所以可以直接测试。
 """
@@ -10,6 +11,10 @@ import time
 from .sprite import IDLE, Player, Sprites
 
 RANDOM_GAP = (18.0, 55.0)       # 站多久以后自己随机做个动作（秒）
+WALK_GAP = (6.0, 22.0)          # 会走路时：站多久以后自己找点事做（走一走或者做个动作）
+WALK_CHANCE = 0.55              # 找事做的时候走一走的机会
+WALK_MIN = 70.0                 # 一次至少走多远（画布像素，按桌宠大小换算）
+WALK_EDGE = 75.0                # 离脚下（窗口顶上 / 任务栏那一段）两头留这么多：掉头时还要把这一步走完
 SAY_DUR = 3.5
 
 ACTION_LINES = {
@@ -21,6 +26,8 @@ ACTION_LINES = {
     "computer": ["我也上会儿网～", "查点资料先"],
 }
 PAT_LINES = ["别摸啦，头发要乱了～", "哼，又摸我头！", "嘿嘿……再摸一下也行"]
+WALK_LINES = ["散散步～", "走两步！", "这边看看～", "溜达溜达"]
+HOP_LINES = ["我跟过来啦～", "嘿咻！", "等等我～", "到这边来陪你"]
 DRAG_LINES = ["放我下来！", "哇啊啊——", "晕了晕了～"]
 # 她在抖音上正在做的事 → 随机动作时更容易做哪个
 MODE_BIAS = {"watch": "computer", "inbox": "listen", "publish": "computer", "rest": "sleep"}
@@ -45,6 +52,12 @@ class Girl:
         self._last = ""
         self.next_random = self.clock() + self.rnd.uniform(*RANDOM_GAP)
         self.upcoming = ""          # 下一个随机动作：提前几秒在后台解开，到时候不卡
+        # 走路：脚下能走的左右范围（屏幕像素，脚的位置）、现在脚在哪、桌宠大小（画布 → 屏幕像素）
+        self.walk_enabled = True
+        self.floor: tuple[float, float] | None = None
+        self.x = 0.0
+        self.scale = 1.0
+        self.walk_to: float | None = None
 
     # ---------- 说话 ----------
     def say(self, text: str, dur: float | None = None, force: bool = False) -> None:
@@ -68,16 +81,82 @@ class Girl:
         return self.rnd.choice(items)
 
     # ---------- 每帧 ----------
+    def _gap(self) -> float:
+        return self.rnd.uniform(*(WALK_GAP if self.can_walk() else RANDOM_GAP))
+
     def update(self, dt: float):
         now = self.clock()
+        if self.walk_to is not None and not self.player.walking:
+            self.walk_to = None                     # 走着走着被点了、被拖了：不走了
         if self.held or self.falling or self.player.busy:
-            self.next_random = max(self.next_random, now + self.rnd.uniform(*RANDOM_GAP))
+            self.next_random = max(self.next_random, now + self._gap())
         elif now >= self.next_random:
-            self.random_action(self.upcoming or None)
+            if self.can_walk() and self.rnd.random() < WALK_CHANCE and self.start_walk():
+                pass
+            else:
+                self.random_action(self.upcoming or None)
         elif now >= self.next_random - 4 and not self.upcoming:
             self.upcoming = self.choose()
             self.preload(self.upcoming)
         return self.player.step(dt)
+
+    # ---------- 走路 ----------
+    def set_floor(self, lo: float, hi: float, x: float, scale: float) -> None:
+        """脚下能走的范围（脚的位置，屏幕像素）、脚现在在哪、桌宠大小。宿主每帧告诉她。"""
+        self.floor, self.x, self.scale = (float(lo), float(hi)), float(x), float(scale)
+
+    def _span(self) -> tuple[float, float] | None:
+        if not self.floor:
+            return None
+        lo, hi = self.floor[0] + WALK_EDGE * self.scale, self.floor[1] - WALK_EDGE * self.scale
+        return (lo, hi) if hi - lo >= WALK_MIN * self.scale else None
+
+    def can_walk(self) -> bool:
+        return bool(self.walk_enabled and self.player.can_walk() and self._span())
+
+    def start_walk(self, to: float | None = None) -> bool:
+        """走到 to（脚的位置）；不给就自己挑一个：往空地多的那边走一段。走不了返回 False。"""
+        span = self._span()
+        if not span or not self.walk_enabled or self.held or self.falling:
+            return False
+        lo, hi = span
+        x = min(max(self.x, lo), hi)
+        if to is None:
+            left, right = x - lo, hi - x
+            go_right = self.rnd.random() < (right / max(1.0, left + right))
+            room = right if go_right else left
+            least = WALK_MIN * self.scale
+            if room < least:
+                go_right, room = not go_right, (left if go_right else right)
+            if room < least:
+                return False
+            dist = self.rnd.uniform(least, max(least, room * 0.8))
+            to = x + dist if go_right else x - dist
+        to = min(max(float(to), lo), hi)
+        if abs(to - self.x) < 4:
+            return False
+        self.walk_to = to
+        self.upcoming = ""
+        self.player.walk(1 if to > self.x else -1)
+        if self.rnd.random() < 0.2:
+            self.say(self.pick(WALK_LINES))
+        self.next_random = self.clock() + self._gap()
+        return True
+
+    def arrived(self) -> None:
+        """走到了（或者走到头了）：停下来站好。"""
+        self.walk_to = None
+        if self.player.walking:
+            self.player.release()
+        self.next_random = self.clock() + self._gap()
+
+    def start_hop(self) -> None:
+        """跳到另一个地方（跟着窗口走）：在空中挣扎着飞过去，落地再站好（宿主管飞的路线）。"""
+        self.walk_to = None
+        self.held, self.falling = False, True
+        self.player.hold("struggle")
+        if self.rnd.random() < 0.3:
+            self.say(self.pick(HOP_LINES), 2.5)
 
     def choose(self) -> str:
         pool = [a for a in self.sp.ids("random") if a != self._last] or self.sp.ids("random")
@@ -91,25 +170,28 @@ class Girl:
         aid = aid or self.choose()
         self.upcoming = ""
         self._last = aid
+        self.walk_to = None
         self.player.play(aid, wait=True)          # 等站立放到姿势对得上的那几帧再直接切进去
         if self.rnd.random() < 0.35:
             self.say(self.pick(ACTION_LINES.get(aid) or ["～"]))
-        self.next_random = self.clock() + self.rnd.uniform(*RANDOM_GAP)
+        self.next_random = self.clock() + self._gap()
         return aid
 
     # ---------- 鼠标 ----------
-    def on_click(self) -> str:
-        """单击她：想发作品时打开草稿页（返回 "drafts"），平时摸头。"""
+    def on_click(self, quiet: bool = False) -> str:
+        """单击她：想发作品时打开草稿页（返回 "drafts"），平时摸头。quiet：不说摸头的话（宿主要报余额）。"""
         if self.wish and self.bubble():
             self.hush()
             return "drafts"
+        self.walk_to = None
         if self.player.cur != "pat":
             self.player.play("pat")
-            if self.rnd.random() < 0.6:
+            if not quiet and self.rnd.random() < 0.6:
                 self.say(self.pick(PAT_LINES))
         return "pat"
 
     def start_drag(self) -> None:
+        self.walk_to = None
         self.held, self.falling = True, False
         self.player.hold("struggle")
         if self.rnd.random() < 0.5:

@@ -1023,7 +1023,7 @@ function renderModels() {
   const list = provs.map((x) => `
     <label class="prov${x.id === p.id ? " sel" : ""}"><input type="radio" name="prov" value="${x.id}" ${x.id === p.id ? "checked" : ""} data-act="prov-sel">
       <span style="flex:1">${esc(x.name)}</span>
-      ${x.has_key ? '<span class="pill ok">已配置</span>' : '<span style="font-size:12px;color:var(--muted)">未配置</span>'}</label>`).join("");
+      ${x.dsh_key ? '<span class="pill ok">用 DeepSeek 的 Key</span>' : x.has_key ? '<span class="pill ok">已配置</span>' : '<span style="font-size:12px;color:var(--muted)">未配置</span>'}</label>`).join("");
   const anySee = provs.some((x) => x.has_key && x.vision_models.length);
   const tasks = TASKS.map(([k, label, hint, vision]) => `
     <div class="task-row"><div class="what"><label for="task-${k}" style="font-weight:700">${label}</label><small>${hint}</small>
@@ -1031,7 +1031,7 @@ function renderModels() {
       <select id="task-${k}" class="input">${modelOptions(provs, vision)}</select></div>`).join("");
 
   $("#main").innerHTML = `
-    <header class="page-head"><div><h1>模型与 API Key</h1><p>这是她的“小脑袋”～填入任意一家的 API Key 就能用，也可以配好几家，按任务分工</p></div></header>
+    <header class="page-head"><div><h1>模型与 API Key</h1><p>${IN_DSH ? "插件版默认直接用 DeepSeek Harness 自己的 DeepSeek API Key，不用再填；想用别家的模型再在这里填" : "这是她的“小脑袋”～填入任意一家的 API Key 就能用，也可以配好几家，按任务分工"}</p></div></header>
     <div class="row">
       <fieldset class="card grow-2" style="padding:10px;gap:4px;margin:0"><legend class="sr-only">模型服务商</legend>${list}</fieldset>
       <div class="col grow-3">
@@ -1039,9 +1039,9 @@ function renderModels() {
           <div class="actions" style="justify-content:space-between"><h2>${HEART}${esc(p.name)}</h2>
             ${p.key_url ? `<a href="${esc(p.key_url)}" target="_blank" rel="noopener">去哪里获取 API Key？</a>` : ""}</div>
           <div class="field"><label for="m-key">API Key</label>
-            <div class="actions" style="flex-wrap:nowrap"><input id="m-key" type="password" class="input" autocomplete="off" placeholder="${p.has_key ? "已保存：" + esc(p.key_mask) + "（不改就留空）" : "粘贴你的 API Key"}">
+            <div class="actions" style="flex-wrap:nowrap"><input id="m-key" type="password" class="input" autocomplete="off" placeholder="${p.dsh_key ? "已自动用 DeepSeek Harness 的 API Key，不用填（想换成别的 Key 再粘贴）" : p.has_key ? "已保存：" + esc(p.key_mask) + "（不改就留空）" : "粘贴你的 API Key"}">
             <button type="button" class="btn btn-sm" data-act="toggle-key">显示</button></div>
-            <small>只保存在这台电脑上，用 Windows 系统加密存储，不会上传到任何地方</small></div>
+            <small>${p.dsh_key ? "插件版直接用 DeepSeek Harness「设置 → 模型」里的那把 Key（只在这台电脑上用，不保存、不上传）；只有单独运行的桌面版才需要在这里填。" : "只保存在这台电脑上，用 Windows 系统加密存储，不会上传到任何地方"}</small></div>
           <div class="grid">
             <div class="field"><label for="m-url">接口地址</label><input id="m-url" class="input" value="${esc(p.base_url)}"></div>
             <div class="field"><label for="m-proxy">网络代理（可选）</label><input id="m-proxy" class="input" value="${esc(p.proxy)}" placeholder="例如 http://127.0.0.1:7890"></div>
@@ -1059,7 +1059,7 @@ function renderModels() {
           <div class="actions">
             <button type="button" class="btn btn-primary" data-act="save-prov">保存这家</button>
             <button type="button" class="btn" data-act="test-prov">测试连接</button>
-            ${p.has_key ? `<button type="button" class="btn btn-danger" data-act="clear-key">删除 Key</button>` : ""}
+            ${(p.own_key ?? p.has_key) ? `<button type="button" class="btn btn-danger" data-act="clear-key">删除 Key</button>` : ""}
           </div>
           <div id="test-result" style="display:flex;flex-direction:column;gap:6px"></div>
           <small style="color:var(--muted)">填了单价，仪表盘才能算出每天花了多少钱，到上限时她会自动停下。</small>
@@ -1687,7 +1687,7 @@ function renderPet() {
   const sizes = [[0.7, "小"], [1, "中"], [1.3, "大"], [1.6, "特大"]].map(([v, l]) => `<option value="${v}" ${Math.abs((s.size || 1) - v) < 0.01 ? "selected" : ""}>${l}</option>`).join("");
   const acts = (P.actions || []).filter((a) => a.role === "random" || a.role === "click");
   $("#main").innerHTML = `
-    <header class="page-head"><div><h1>桌宠</h1><p>她站在你的任务栏上陪着你：平时站着发呆，闲着时自己吹气球、逗猫、玩电脑、打瞌睡……</p></div></header>
+    <header class="page-head"><div><h1>桌宠</h1><p>她在桌面上陪着你：站在你正在用的窗口顶上走来走去，闲着时自己吹气球、逗猫、玩电脑、打瞌睡……</p></div></header>
     <div class="row">
       <div class="col grow-2">
         <section class="card"><h2>${HEART}显示和互动</h2>
@@ -1696,6 +1696,8 @@ function renderPet() {
           <div class="toggle-row"><label for="p-size">大小</label><select id="p-size" class="input" style="max-width:140px">${sizes}</select></div>
           <label class="toggle-row"><span>和主人聊天（时不时冒一句话）</span><input id="p-chat" type="checkbox" ${s.chatter !== false ? "checked" : ""}></label>
           <label class="toggle-row"><span>同步她在抖音上做的事（冒一句话；刷视频时更爱玩电脑，回私信时更爱听语音）</span><input id="p-sync" type="checkbox" ${s.sync !== false ? "checked" : ""}></label>
+          <label class="toggle-row"><span>跟着我在用的窗口走（窗口是普通大小时她跳到窗口顶上；最大化、全屏时回到她的“家”）</span><input id="p-follow" type="checkbox" ${s.follow !== false ? "checked" : ""}></label>
+          <label class="toggle-row"><span>自己走来走去（待机时在脚下左右走动）</span><input id="p-walk" type="checkbox" ${s.walk !== false ? "checked" : ""}></label>
           <h3 class="sub-h">对话框颜色</h3>
           <div class="bubble-colors">
             <label>底色<input id="p-bb" type="color" value="${esc(s.bubble_bg || "#FFE8F2")}"></label>
@@ -1706,7 +1708,7 @@ function renderPet() {
           <div class="bubble-preview" id="bubble-preview">主人好～我来陪你啦！</div>
           <p class="hint" id="bubble-warn"></p>
           <div class="actions"><button type="button" class="btn btn-primary" data-act="pet-save">保存</button></div>
-          <p class="hint">单击她会摸摸头；按住拖动她会挣扎，松手掉回任务栏；双击打开控制面板；右键有更多菜单（做个动作、开始 / 暂停刷抖音、大小）。</p>
+          <p class="hint">单击她会摸摸头，顺便告诉你 ${IN_DSH ? "DeepSeek Harness" : "DeepSeek（填了 DeepSeek 的 Key 才有）"} 的余额还剩多少；按住拖动她会挣扎，轻轻放下她就待在那儿（那就是她的“家”），甩出去会掉到任务栏上；双击打开控制面板；右键有更多菜单（做个动作、走一走、回家、开始 / 暂停刷抖音、大小）。</p>
           <div class="actions">
             ${acts.map((a) => `<button type="button" class="btn btn-sm" data-act="pet-do" data-id="${esc(a.id)}">${esc(a.role === "click" ? "摸摸头" : a.label)}</button>`).join("")}
           </div>
@@ -1740,6 +1742,7 @@ function updateBubblePreview() {
 function collectPet() {
   return {
     enabled: $("#p-on").checked, size: Number($("#p-size").value), chatter: $("#p-chat").checked, sync: $("#p-sync").checked,
+    follow: $("#p-follow").checked, walk: $("#p-walk").checked,
     bubble_bg: $("#p-bb").value, bubble_border: $("#p-bd").value, bubble_text: $("#p-bt").value,
   };
 }
@@ -1773,7 +1776,7 @@ function renderSettings() {
       </div></section>
     <section class="card"><h2>${HEART}关于</h2>
       <p style="margin:0">${esc(S.st.app.name)}（${esc(S.st.app.name_en || "aiWannaTikTok")}）v${esc(S.st.app.version)} · 公开 AI 身份的抖音虚拟人，所有数据只保存在这台电脑上。</p>
-      <p style="margin:0">作者：<b>liaozhijin</b></p>
+      <p style="margin:0">作者：<b>liaozhijin</b> · 桌宠美术设计：<b>谢欣雨Rain</b></p>
       <p style="margin:0">许可证：源代码和文档用 MIT；桌宠角色形象（小女孩和她的 Q 版头像）版权归作者所有、保留所有权利，不适用 MIT，不能单独拿去用或仿制（见 LICENSE-ASSETS.md）。</p>
       <h3 class="oss-title">用到的开源组件</h3>
       <p style="margin:0;color:var(--muted)">感谢这些开源项目的作者和贡献者。</p>

@@ -12,6 +12,7 @@ BT.601 有限范围（解的时候用同样的换算）。packed.json 里记着�
 用法（改了 app/pet/sprites 里的精灵图以后运行一次，然后把 packed/ 一起提交）：
     python tools/pet_sprites/pack.py                 # 默认 app/pet/sprites
     python tools/pet_sprites/pack.py --crf 14        # 画质再高一点（文件大一点）
+    python tools/pet_sprites/pack.py --only walk     # 只压新加 / 改过的动作，别的动作的小视频原样留着
 需要带 libx264 的 ffmpeg：pip 装的 imageio-ffmpeg 自带的就行。
 """
 from __future__ import annotations
@@ -102,6 +103,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("folder", nargs="?", default=str(ROOT / "app" / "pet" / "sprites"))
     ap.add_argument("--crf", type=int, default=CRF)
+    ap.add_argument("--only", nargs="*", default=None, help="只压这几个动作（别的沿用 packed.json 里已有的）")
     args = ap.parse_args()
     folder = Path(args.folder)
     m = U.manifest(folder)
@@ -111,8 +113,13 @@ def main() -> None:
     dst = U.pack_dir(folder)
     dst.mkdir(exist_ok=True)
     info = {"format": U.FORMAT, "fps": FPS, "crf": args.crf, "actions": {}}
+    old_info = U.read_info(folder) or {}
     before = after = 0
     for aid, a in m["actions"].items():
+        prev = (old_info.get("actions") or {}).get(aid)
+        if args.only is not None and aid not in args.only and prev and (dst / prev["file"]).exists():
+            info["actions"][aid] = prev
+            continue
         t = time.time()
         cells = cells_of(folder / a["file"], a)
         out = dst / f"{aid}.mp4"

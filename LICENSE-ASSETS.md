@@ -2,6 +2,8 @@
 
 Copyright (c) 2026 liaozhijin. 保留所有权利（All rights reserved）。
 
+桌宠美术设计：谢欣雨Rain。
+
 本项目的源代码和文档按 [`LICENSE`](LICENSE) 里的 **MIT 许可证**授权，但**桌宠角色形象不在 MIT 许可范围内**，版权归作者 liaozhijin 所有。
 
 ## 哪些算“桌宠角色形象”

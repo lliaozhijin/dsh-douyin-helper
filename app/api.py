@@ -19,6 +19,7 @@ from .agent.persona import douyin_bio
 from .agent.runner import Agent
 from .db import Database
 from .defaults import PROVIDER_PRESETS
+from .llm import dshkey
 from .llm.client import LLMError, chat, model_can_see, vision_models
 from .paths import AVATAR_DIR, DATA_DIR, DEBUG_DIR, DRAFTS_DIR
 
@@ -244,7 +245,10 @@ class Api:
     def _models_ready(self) -> bool:
         w = self._db.tasks().get("write") or {}
         p = self._db.provider(w.get("provider") or "")
-        return bool(p and p.get("api_key_enc") and w.get("model"))
+        if p and w.get("model"):
+            return bool(dshkey.provider_key(p))
+        # 插件版：还没分配模型，但有 DeepSeek Harness 的 Key（router 会先用 DeepSeek）
+        return bool(dshkey.get())
 
     # ---------- 运行控制 ----------
     @_api
@@ -474,11 +478,13 @@ class Api:
             except Exception:  # noqa: BLE001
                 key = ""
             req_extra = (p["extra"] or {}).get("request_extra") or {}
+            dsh = dshkey.uses_dsh(p)          # 插件版：自己没填，用的是 DeepSeek Harness 的 Key
             out.append({
                 "id": p["id"], "kind": p["kind"], "name": p["name"], "base_url": p["base_url"],
                 "proxy": p["proxy"], "models": p["models"], "vision_models": vision_models(p),
                 "price_in": p["price_in"], "price_out": p["price_out"],
-                "has_key": bool(key), "key_mask": crypto.mask(key), "key_url": preset.get("key_url", ""),
+                "has_key": bool(key) or dsh, "own_key": bool(key), "dsh_key": dsh,
+                "key_mask": crypto.mask(key), "key_url": preset.get("key_url", ""),
                 "request_extra": json.dumps(req_extra, ensure_ascii=False) if req_extra else "",
             })
         return {"providers": out, "tasks": self._db.tasks()}
@@ -1397,7 +1403,7 @@ class Api:
         from .pet.host import pet_settings
         s = pet_settings(self._db)
         import re as _re
-        for k in ("enabled", "size", "chatter", "sync"):
+        for k in ("enabled", "size", "chatter", "sync", "follow", "walk"):
             if k in (data or {}):
                 s[k] = data[k]
         for k in ("bubble_bg", "bubble_border", "bubble_text"):

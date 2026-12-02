@@ -19,6 +19,15 @@ log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[2]
 PROTOCOL = "2025-06-18"
+# 剪映服务做一件活时至少每 20 秒报一次进度（jianying_server.HEARTBEAT_S）。
+# 这么久一点动静都没有 = 服务卡死了：不再傻等（以前固定等满 2 小时，见 2026-12-01 的日志）。
+IDLE_TIMEOUT = 600.0
+# 一件活最多做多久。不能比“等你停下键盘鼠标”的上限（6 小时，edit/desktop.py 的 PAUSE_MAX_S）短：
+# 以前是 2 小时——你一直在用电脑、她一直在等你，2 小时一到这边就报“剪映服务 7200 秒没回应”，那边其实还在等
+MAX_CALL = 8 * 3600.0
+# 进度一直报，但这么久停在同一步不往下走（又不是在等你停下键盘鼠标 / 等你点继续 / 等前一件做完）：当成卡住了
+STUCK_S = 30 * 60.0
+WAITING = ("你在用电脑", "已暂停", "等剪映空出来")
 
 
 class McpError(RuntimeError):
@@ -48,6 +57,10 @@ class McpClient:
         self.p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, creationflags=flags)
         self._ids = itertools.count(1)
+        self.heard = time.time()            # 最后一次收到服务发来的任何消息
+        self.stage = ""                     # 服务最后报的那一步
+        self.moved = time.time()            # 进度或那一步最后一次变化的时候
+        self._last_p = None
         self._wait: dict[int, queue.Queue] = {}
         self._progress: dict = {}
         self._lock = threading.Lock()
@@ -60,12 +73,19 @@ class McpClient:
                 msg = json.loads(raw.decode("utf-8"))
             except ValueError:
                 continue
+            self.heard = time.time()
             if "id" in msg and ("result" in msg or "error" in msg):
                 q = self._wait.get(msg["id"])
                 if q is not None:
                     q.put(msg)
             elif msg.get("method") == "notifications/progress":
                 prm = msg.get("params") or {}
+                now_p = (prm.get("progress"), prm.get("message"))
+                if now_p != self._last_p:
+                    self._last_p = now_p
+                    self.moved = time.time()
+                if prm.get("message"):
+                    self.stage = str(prm.get("message"))
                 cb = self._progress.get(prm.get("progressToken"))
                 if callable(cb):
                     try:
@@ -80,7 +100,9 @@ class McpClient:
             self.p.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
             self.p.stdin.flush()
 
-    def request(self, method: str, params: dict | None = None, timeout: float = 30.0, stop=None, progress=None):
+    def request(self, method: str, params: dict | None = None, timeout: float = 30.0, stop=None, progress=None,
+                idle: float | None = None):
+        """发一个请求等回答。timeout：最多等多久；idle：服务这么久一点消息都没发（连进度都没有）就算卡死了。"""
         rid = next(self._ids)
         q: queue.Queue = queue.Queue()
         self._wait[rid] = q
@@ -90,6 +112,7 @@ class McpClient:
             self._progress[token] = progress
             params = {**(params or {}), "_meta": {"progressToken": token}}
         self.send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
+        self.heard = self.moved = time.time()
         end = time.time() + timeout
         cancelled = False
         try:
@@ -103,7 +126,21 @@ class McpClient:
                         self.send({"jsonrpc": "2.0", "method": "notifications/cancelled",
                                    "params": {"requestId": rid, "reason": "主人让停下"}})
                         end = time.time() + 60                      # 给它一分钟把剪映那边停好
-                    if time.time() > end:
+                    now = time.time()
+                    at = f"（最后一步：{self.stage}）" if self.stage else ""
+                    if idle and not cancelled and now - self.heard > idle:
+                        self._give_up(rid)
+                        raise McpError(f"剪映服务 {int(idle // 60)} 分钟一点动静都没有，像是卡住了{at}。"
+                                       "看看剪映是不是弹了什么窗口挡着，关掉以后再做一次")
+                    if (idle and not cancelled and now - self.moved > STUCK_S
+                            and not any(self.stage.startswith(w) for w in WAITING)):
+                        self._give_up(rid)
+                        raise McpError(f"剪映那边在“{self.stage or '某一步'}”停了 {int(STUCK_S // 60)} 分钟没往下走，"
+                                       "像是卡住了：看看剪映是不是弹了什么窗口挡着，关掉以后再做一次")
+                    if now > end:
+                        if timeout >= 3600:
+                            self._give_up(rid)
+                            raise McpError(f"剪映这件活做了 {timeout / 3600:g} 个小时还没做完，先停下了{at}")
                         raise McpError(f"剪映服务 {int(timeout)} 秒没回应")
         finally:
             self._wait.pop(rid, None)
@@ -113,15 +150,24 @@ class McpClient:
             raise McpError(str((msg["error"] or {}).get("message") or msg["error"]))
         return msg.get("result") or {}
 
+    def _give_up(self, rid) -> None:
+        """不等了：让服务那边也停下这件活（不然它还在后台操作剪映）。"""
+        try:
+            self.send({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                       "params": {"requestId": rid, "reason": "等太久了"}})
+        except OSError:
+            pass
+
     def initialize(self) -> dict:
         r = self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                         "clientInfo": {"name": "aiWannaTikTok", "version": "1.0"}})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         return r
 
-    def call_tool(self, name: str, arguments: dict, timeout: float = 7200.0, stop=None, progress=None) -> dict:
+    def call_tool(self, name: str, arguments: dict, timeout: float = MAX_CALL, stop=None, progress=None,
+                  idle: float | None = IDLE_TIMEOUT) -> dict:
         return self.request("tools/call", {"name": name, "arguments": arguments}, timeout=timeout, stop=stop,
-                            progress=progress)
+                            progress=progress, idle=idle)
 
     def close(self) -> None:
         try:
@@ -147,7 +193,8 @@ def run_make_via_mcp(tools, job, client_factory=None) -> None:
     args = {"source": job.url, **{k: opts[k] for k in MAKE_ARGS if opts.get(k) not in (None, "")}}
     if opts.get("voice_clone"):
         args["clone"] = True
-    client = (client_factory or (lambda: McpClient(*server_command())))()
+    from ..llm import dshkey
+    client = (client_factory or (lambda: McpClient(*server_command(), env=dshkey.child_env())))()
     paused = {"on": False}
 
     def stop() -> bool:
@@ -158,11 +205,25 @@ def run_make_via_mcp(tools, job, client_factory=None) -> None:
             set_paused(p)
         return job.stop.is_set()
 
+    told = {"wait": False}
+
+    def progress(p: float, msg: str) -> None:
+        # 你在用电脑、她停下来等你：桌宠冒一句（不然你不知道剪映那件活为什么不动）
+        if msg and msg.startswith("你在用电脑") and not told["wait"]:
+            told["wait"] = True
+            try:
+                from ..pet import bus
+                bus.emit("attention", "剪映的活在等你：10 秒不碰键盘鼠标她就接着做")
+            except Exception:  # noqa: BLE001
+                pass
+        elif msg and not msg.startswith("你在用电脑"):
+            told["wait"] = False
+        job.step(msg or job.stage, max(job.progress, p))
+
     try:
         job.step("连上剪映服务（MCP）", 0.01)
         client.initialize()
-        res = client.call_tool("jianying_make_video", args, stop=stop,
-                               progress=lambda p, msg: job.step(msg or job.stage, max(job.progress, p)))
+        res = client.call_tool("jianying_make_video", args, stop=stop, progress=progress)
     except McpError as e:
         if job.stop.is_set():
             raise Cancelled() from e

@@ -195,7 +195,7 @@ test('标签页：控制面板菜单栏的每一项各是一个标签页，加�
   assert.equal(frames[0].props.src, undefined, 'iframe 不加载别的地址，界面由插件写进去')
   assert.equal(frames[0].props.hidden, undefined)
   const text = textOf(tree)
-  for (const s of ['作者：liaozhijin', '插件版本 1.2.0']) assert.ok(text.includes(s), s)
+  for (const s of ['作者：liaozhijin', '插件版本 1.2.0', '桌宠美术设计 谢欣雨Rain']) assert.ok(text.includes(s), s)
   for (const s of ['完整控制面板', '放大']) assert.ok(!text.includes(s), '不再是整个控制面板嵌进来：' + s)
   button(tree, '规则与预算').props.onClick()
   tree = await mini.render(el)

@@ -6,7 +6,9 @@
 //   3. DeepSeek 的“设置”里多一页“AI也要刷抖音”：仪表盘、功能开关、桌宠、运行环境（浏览器那半边在 lib/client.js，
 //      数据经 DeepSeek 自己的远程调用通道向这里要，见 plugin/panel.mjs；这里再经本机接口问软件，见 app/control.py）；
 //   4. 剪映“一句话出成片”同时挂成 DeepSeek 的 MCP 工具：mcp__jianying__jianying_make_video / jianying_status / jianying_cancel；
-//   5. DeepSeek 关掉、插件被卸载 / 热更新：先通知软件正常退出（关好浏览器、存好登录状态），25 秒还没退再强制结束。
+//   5. DeepSeek 关掉、插件被卸载 / 热更新：先通知软件正常退出（关好浏览器、存好登录状态），25 秒还没退再强制结束；
+//   6. 模型默认直接用 DeepSeek Harness 自己的 DeepSeek API Key（凭据 DEEPSEEK_API_KEY，见 resolveDshKey），不用再填一遍；
+//      桌宠被单击时报的余额也是这把 Key 的余额。单独运行的桌面版还是在“模型与 API Key”里自己填。
 //
 // 运行环境和数据都在 %LOCALAPPDATA%\aiWannaTikTok-dsh（插件配置 home 可以改），插件更新 / 重装不会丢数据。
 // 数据（记忆、登录状态、草稿）可以在“设置 → AI也要刷抖音 → 运行环境 → 数据存放位置”里搬到别的文件夹（plugin/datadir.mjs）。
@@ -70,6 +72,23 @@ export function mcpConfig(rt, env = process.env) {
     failOnStartupError: false,
     reconnect: { enabled: true, initialDelayMs: 1000, maxDelayMs: 30000 },
   }
+}
+
+// DeepSeek Harness 自己的 DeepSeek API Key（“设置 → 模型”里存的那把，凭据名 DEEPSEEK_API_KEY）：
+// 经 DeepSeek 的凭据服务读（ctx.get('credentials')，和它自带的插件一个读法），读不到再看启动环境变量。
+// Key 只交给本机的软件进程（启动时的环境变量 / 本机接口），不写文件、不进日志、不给浏览器。
+export const DSH_KEY_REF = 'DEEPSEEK_API_KEY'
+export const KEY_REFRESH_MS = 60000
+export async function resolveDshKey(ctx, env = process.env) {
+  try {
+    const cred = typeof ctx?.get === 'function' ? ctx.get('credentials') : null
+    if (cred && typeof cred.resolve === 'function') {
+      const r = await cred.resolve(DSH_KEY_REF)
+      const v = typeof r === 'string' ? r : (r && typeof r.value === 'string' ? r.value : '')
+      if (v && v.trim()) return v.trim()
+    }
+  } catch { /* 没有凭据服务 / 没存 Key：看环境变量 */ }
+  return String(env?.[DSH_KEY_REF] || '').trim()
 }
 
 export function engineCommand(rt) {
@@ -164,6 +183,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
   const ensure = deps.ensureRuntime ?? ensureRuntime
   const importer = deps.importer
   const importMcp = deps.importMcp                // 测试用：换掉剪映 MCP 客户端
+  const resolveKey = deps.resolveKey ?? (() => resolveDshKey(ctx, env))
   const copy = deps.copyTree ?? copyTree
   const L = resolveLayout(config, env)
   const stopFileOf = () => join(L.data, 'dsh-stop.flag')
@@ -187,6 +207,8 @@ export function createHelper(ctx, config = {}, deps = {}) {
   let picking = null          // “选择文件夹”窗口开着
   let checking = null         // 正在去 npm 查新版本
   let updateTimer = null
+  let dshKey = ''             // DeepSeek Harness 的 DeepSeek API Key（软件默认用它，见 app/llm/dshkey.py）
+  let keyTimer = null
 
   const setSetup = (patch) => { Object.assign(state.setup, patch, { at: Date.now() }) }
   const status = (s = {}) => {
@@ -207,7 +229,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
       cwd: cmd.cwd,
       windowsHide: false,
       stdio: 'ignore',
-      env: engineEnv(L, env, { AIW_DSH: '1', AIW_PARENT_PID: String(process.pid), AIW_STOP_FILE: stopFile, AIW_CONTROL_TOKEN: token, ...(r.sprites ? { AIW_SPRITES_DIR: r.sprites } : {}) }),
+      env: engineEnv(L, env, { AIW_DSH: '1', AIW_PARENT_PID: String(process.pid), AIW_STOP_FILE: stopFile, AIW_CONTROL_TOKEN: token, ...(r.sprites ? { AIW_SPRITES_DIR: r.sprites } : {}), ...(dshKey ? { AIW_DSH_DEEPSEEK_KEY: dshKey } : {}) }),
     })
     child = c
     c._aiwStopFile = stopFile
@@ -261,10 +283,29 @@ export function createHelper(ctx, config = {}, deps = {}) {
       progress.done()
       setSetup({ state: 'ready', text: '运行环境准备好了', percent: null, error: '', detail: [], code: '' })
       if (disposed) return
+      await refreshKey(false)
+      if (disposed) return
       start(rt)
+      scheduleKeyRefresh()
       await mountMcp()
     })().finally(() => { booting = null })
     return booting
+  }
+
+  // 重新读一次 DeepSeek Harness 的 Key；变了（换了 / 删了 / 刚存上）就经本机接口告诉软件
+  const refreshKey = async (push = true) => {
+    let k = ''
+    try { k = String(await resolveKey() || '').trim() } catch { k = '' }
+    if (k === dshKey) return false
+    dshKey = k
+    if (push && child && token) await callEngine(L.data, token, 'dsh_key', [k], 5000)
+    return true
+  }
+
+  const scheduleKeyRefresh = () => {
+    if (keyTimer || disposed) return
+    keyTimer = setInterval(() => { if (!disposed) refreshKey(true).catch(() => {}) }, deps.keyRefreshMs ?? KEY_REFRESH_MS)
+    keyTimer.unref?.()
   }
 
   const mountMcp = async () => {
@@ -493,6 +534,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
       pick: { ...state.pick, paths: [...state.pick.paths] },
       setup: { ...state.setup, detail: [...state.setup.detail] },
       engine: { ...state.engine },
+      dshKey: !!dshKey,
       control: false,
       state: null,
       error: '',
@@ -554,7 +596,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
   // 完整控制面板（设置页里的 iframe）调软件：原样转过去，能调哪些由软件那边（app/control.py 的 ALLOWED）决定
   const call = async (method, args) => {
     method = String(method || '')
-    if (!METHOD_NAME.test(method)) return { ok: false, error: `不认识的操作：${method.slice(0, 40)}` }
+    if (!METHOD_NAME.test(method) || method === 'dsh_key') return { ok: false, error: `不认识的操作：${method.slice(0, 40)}` }
     if (moving) return { ok: false, error: '正在搬数据，她先歇一会儿' }
     if (!child) return { ok: false, error: state.setup.state === 'ready' ? '软件没在运行，到“运行环境”里点“重新启动软件”' : '运行环境还没准备好' }
     const r = await callEngine(L.data, token, method, Array.isArray(args) ? args : asArgs(args), panelTimeout(method))
@@ -588,6 +630,7 @@ export function createHelper(ctx, config = {}, deps = {}) {
   const stop = async () => {
     disposed = true
     clearTimeout(updateTimer)
+    clearInterval(keyTimer)
     abort.abort()
     progress.close()
     await stopEngine()
@@ -597,5 +640,6 @@ export function createHelper(ctx, config = {}, deps = {}) {
   return {
     L, state, boot, stop, snapshot, invoke, call, registerPanel, start, stopEngine, moveData, checkData,
     get child() { return child }, get token() { return token }, get moving() { return moving }, get mcp() { return mcp },
+    refreshKey, get hasKey() { return !!dshKey },
   }
 }

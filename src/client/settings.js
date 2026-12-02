@@ -14,6 +14,7 @@ const TITLE = "AI也要刷抖音";
 const POLL_MS = 3000;
 const POLL_PANEL_MS = 10000;        // 完整面板开着的时候：它自己会刷新，这边只看软件还在不在
 const AUTHOR = "liaozhijin";
+const ART = "谢欣雨Rain";            // 桌宠美术设计
 const POLL_FAST_MS = 800;           // 搬数据时刷新快一点
 const PICK_MS = 10 * 60 * 1000;     // “选择文件夹”窗口最多等 10 分钟
 const PICK_POLL_MS = 700;
@@ -905,7 +906,7 @@ function makeSection(api) {
       note ? h("div", { className: "aiwd-note", "data-kind": note.kind, role: "status" }, note.text) : null,
       snap && loadErr ? h("div", { className: "aiwd-warn" }, h("span", null, "刷新失败：" + loadErr)) : null,
       h("div", { className: "aiwd-panel" }, body),
-      h("p", { className: "aiwd-author" }, "AI也要刷抖音" + (snap && snap.version ? " · 插件版本 " + snap.version : "") + " · 作者：" + AUTHOR));
+      h("p", { className: "aiwd-author" }, "AI也要刷抖音" + (snap && snap.version ? " · 插件版本 " + snap.version : "") + " · 作者：" + AUTHOR + " · 桌宠美术设计 " + ART));
   };
 }
 

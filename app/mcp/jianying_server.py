@@ -24,6 +24,7 @@ VERSION = "1.0.0"
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 RECENT_KEY = "mcp_jianying_recent"
 SAME_MINUTES = 30
+HEARTBEAT_S = 20         # 做活的时候至少这么久报一次进度（就算没变）：调用的那边靠它知道服务还活着
 
 MAKE_SCHEMA = {
     "type": "object",
@@ -221,12 +222,12 @@ class Server:
         self.running[rid] = job
         if args.get("wait") is False:
             return text_result(f"开始做了（任务 {job.id}），用 jianying_status 看进度", {"status": "running", "job": job.id})
-        last = (-1.0, "")
+        last, sent = (-1.0, ""), 0.0
         while job.status in ("queued", "running"):
             time.sleep(1.0)
             now = (round(job.progress, 2), job.stage)
-            if token is not None and now != last:
-                last = now
+            if token is not None and (now != last or time.time() - sent >= HEARTBEAT_S):
+                last, sent = now, time.time()
                 self.notify("notifications/progress", {"progressToken": token, "progress": now[0], "total": 1.0,
                                                        "message": job.stage})
         v = job.view()

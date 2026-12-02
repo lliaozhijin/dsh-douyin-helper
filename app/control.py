@@ -35,7 +35,8 @@ PANEL_METHODS = frozenset({
     "tools_open", "tools_pause", "tools_pick", "tools_resume", "tools_settings", "tools_setup", "tools_start", "try_chat",
     "upload_avatar", "voice_list", "voice_save_key", "voice_test",
 })
-ALLOWED = PANEL_METHODS | {"open_panel"}
+# dsh_key 只给插件自己用（DeepSeek 设置页里的控制面板调不到，见 plugin/panel.mjs 的 call）
+ALLOWED = PANEL_METHODS | {"open_panel", "dsh_key"}
 
 
 def _jsonable(obj):
@@ -56,6 +57,14 @@ class ControlServer:
             return {"ok": False, "error": f"不能从 DeepSeek 调用 {method}"}
         if not isinstance(args, list):
             args = [] if args is None else [args]
+        if method == "dsh_key":                        # 插件告诉软件 DeepSeek Harness 的 API Key（换了 / 删了）
+            from .llm import dshkey
+            if dshkey.set_key(str(args[0]) if args else ""):
+                try:
+                    dshkey.fill_default_tasks(self.api._db)
+                except Exception:  # noqa: BLE001
+                    log.warning("按 DeepSeek Harness 的 Key 补默认模型失败", exc_info=True)
+            return {"ok": True, "data": {"has_key": bool(dshkey.get())}}
         if method == "open_panel":                     # 打开完整控制面板（可以指定翻到哪一页）
             page = str(args[0]) if args else "dashboard"
             self.api.request_page(page)

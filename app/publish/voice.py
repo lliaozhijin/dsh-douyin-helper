@@ -102,20 +102,25 @@ def _fail(resp) -> str:
         detail = (resp.text or "")[:160]
     hint = {401: "API Key 不对或已失效", 402: "余额或额度不够了", 403: "这个 Key 没有权限（或账号还不能用接口）",
             404: "音色 ID 不存在（检查是不是复制全了）", 422: "参数不对", 429: "请求太频繁，等一会儿再试",
-            503: "BreezeBlue 现在忙不过来，等一会儿再试", 504: "BreezeBlue 超时了，等一会儿再试"}.get(resp.status_code, "")
+            502: "BreezeBlue 那边暂时连不上它的服务，等一会儿再试", 503: "BreezeBlue 现在忙不过来，等一会儿再试",
+            504: "BreezeBlue 超时了，等一会儿再试"}.get(resp.status_code, "")
     return "，".join(x for x in (f"{resp.status_code} {hint}".strip(), code, detail[:160]) if x)
 
 
+RETRY_CODES = (429, 500, 502, 503, 504)
+
+
 def _post(url: str, headers: dict, payload: dict, proxies: dict | None):
-    """发请求；对方说“忙，过几秒再来”（429 / 503 带 Retry-After）时等一等再试一次。"""
-    for attempt in range(2):
+    """发请求；对方说“忙，过几秒再来”（429 / 503 带 Retry-After）、或者它上游暂时不通（502，
+    2026-11-30 的日志：UPSTREAM_SERVICE_UNAVAILABLE）时等一等再试，最多再试两次。"""
+    for attempt in range(3):
         cancel.checkpoint()
         r = requests.post(url, headers=headers, json=payload, timeout=180, proxies=proxies)
-        if r.status_code in (429, 503) and attempt == 0:
+        if r.status_code in RETRY_CODES and attempt < 2:
             try:
-                wait = min(15, max(1, int(r.headers.get("Retry-After") or 3)))
+                wait = min(15, max(1, int(r.headers.get("Retry-After") or 3 * (attempt + 1))))
             except ValueError:
-                wait = 3
+                wait = 3 * (attempt + 1)
             log.info("BreezeBlue 让等 %d 秒再试", wait)
             cancel.sleep(wait)
             continue

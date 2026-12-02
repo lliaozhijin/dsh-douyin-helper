@@ -68,7 +68,8 @@ def publish(b: DouyinBrowser, draft: dict, files: list[Path], step=None, wait_lo
 
     is_video = draft.get("kind") == "video"
     url = b.sel.get("creator_upload_video" if is_video else "creator_upload_image")
-    with b.in_new_tab(url):
+    watch = UploadWatch(b)
+    with watch, b.in_new_tab(url) as tab:
         step("打开抖音创作者中心")
         if _visible_text(b, as_list(b.sel.get("creator_login_words")), 1500) or "login" in (b.page.url or ""):
             if not wait_login or not wait_login():
@@ -121,7 +122,7 @@ def publish(b: DouyinBrowser, draft: dict, files: list[Path], step=None, wait_lo
                                f"（页面已保存到 {b.dump('creator_no_ai_declare')}）")
 
         step("等视频上传完成" if is_video else "等图片上传完成")
-        wait_upload(b, is_video)
+        wait_upload(b, is_video, tab=tab, watch=watch)
         _handle_verify(b, wait_verify)   # 发布前就弹了验证：先处理掉
         step("点“发布”")
         btn = b.find("creator_publish", timeout=10000)
@@ -155,10 +156,58 @@ def publish(b: DouyinBrowser, draft: dict, files: list[Path], step=None, wait_lo
 
 
 UPLOAD_MAX_S = 900     # 视频最多等多久传完
-UPLOAD_UNKNOWN_S = 40  # 这么久既没看到“上传中”也没看到“重新上传”：认不出上传状态，按传完了处理（存一次页面）
+UPLOAD_UNKNOWN_S = 120  # 这么久既没看到“上传中”也没看到“传完了”的任何迹象：认不出上传状态，按传完了处理（存一次页面）
+# 抖音创作者中心传完文件时网页自己发的“提交上传”请求（视频 / 图片），看到它返回成功就是传完了。
+# 只是看网页自己发的请求，不发任何额外请求
+UPLOAD_COMMIT = ("CommitUploadInner", "CommitImageUpload", "CommitUpload")
 
 
-def wait_upload(b: DouyinBrowser, is_video: bool) -> None:
+class UploadWatch:
+    """发作品时顺手看网页自己的“提交上传”请求有没有成功（比认页面上的字准：抖音常改文案）。"""
+
+    def __init__(self, b: DouyinBrowser):
+        self.b = b
+        self.done = 0
+        self._on = False
+
+    def _hook(self, resp) -> None:
+        try:
+            if any(k in resp.url for k in UPLOAD_COMMIT) and 200 <= int(resp.status) < 300:
+                self.done += 1
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __enter__(self):
+        try:
+            if self.b.ctx is not None:
+                self.b.ctx.on("response", self._hook)
+                self._on = True
+        except Exception:  # noqa: BLE001
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        if self._on:
+            try:
+                self.b.ctx.remove_listener("response", self._hook)
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+
+def _tab_gone(b: DouyinBrowser, tab) -> bool:
+    """发作品的那个标签页（或者整个浏览器）没了。"""
+    if b.ctx is None:
+        return True
+    if tab is None:
+        return b.page is None
+    try:
+        return bool(tab.is_closed())
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def wait_upload(b: DouyinBrowser, is_video: bool, tab=None, watch: UploadWatch | None = None) -> None:
     """等文件真正传完再点“发布”。
 
     2026-11-21：你从电脑上选了一个视频发，软件填完标题、简介（二十来秒）就点了“发布”，视频其实还在传；
@@ -170,11 +219,15 @@ def wait_upload(b: DouyinBrowser, is_video: bool) -> None:
     start = time.time()
     last_log = start
     while time.time() - start < UPLOAD_MAX_S:
+        if _tab_gone(b, tab):
+            # 2026-11-29：传到一半，发作品的标签页（整个浏览器）没了，软件却当成“认不出传没传完”接着点发布
+            raise PublishError("文件还在上传时，发作品的那个页面（她的浏览器）被关掉了，作品没有发出去。"
+                               "等她的浏览器重新打开后，再点一次“确认发布”")
         if _visible_text(b, failed, 300):
             raise PublishError(f"文件上传失败了（页面已保存到 {b.dump('creator_upload_failed')}），"
                                "可以检查一下网络，再点一次“确认发布”")
         up = _visible_text(b, uploading, 300)
-        if not up and (not is_video or _visible_text(b, done, 300)):
+        if not up and (not is_video or _visible_text(b, done, 300) or (watch is not None and watch.done)):
             return
         if not up and time.time() - start >= UPLOAD_UNKNOWN_S:
             log.warning("发作品：认不出视频有没有传完（没看到“上传中”，也没看到“重新上传”），页面已保存到 %s",

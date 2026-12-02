@@ -9,7 +9,7 @@ import test from 'node:test'
 
 import * as panel from '../../plugin/panel.mjs'
 import * as rt from '../../plugin/runtime.mjs'
-import { createHelper } from '../../index.mjs'
+import { createHelper, resolveDshKey } from '../../index.mjs'
 
 const tmp = () => fs.mkdtempSync(join(tmpdir(), 'dshp-'))
 
@@ -96,7 +96,7 @@ function fakeChild(pid = 4321) {
   return c
 }
 
-function helperWith({ ensure, onSpawn } = {}) {
+function helperWith({ ensure, onSpawn, resolveKey } = {}) {
   const home = join(tmp(), 'home')
   const L = rt.layout(home)
   const spawned = []
@@ -114,9 +114,49 @@ function helperWith({ ensure, onSpawn } = {}) {
       return c
     },
     importer: async () => ({ Service: FakeService }),
+    ...(resolveKey ? { resolveKey, keyRefreshMs: 3600000 } : {}),
   })
   return { helper, L, spawned, plugins }
 }
+
+test('DeepSeek Harness 的 API Key：经凭据服务读（和它自带的插件一个读法），读不到看环境变量', async () => {
+  const ctx = (impl) => ({ get: (name) => (name === 'credentials' ? impl : undefined) })
+  assert.equal(await resolveDshKey(ctx({ resolve: async (ref) => (ref === 'DEEPSEEK_API_KEY' ? { value: ' sk-a ' } : null) }), {}), 'sk-a')
+  assert.equal(await resolveDshKey(ctx({ resolve: async () => 'sk-b' }), {}), 'sk-b')
+  assert.equal(await resolveDshKey(ctx({ resolve: async () => { throw new Error('no') } }), { DEEPSEEK_API_KEY: 'sk-env' }), 'sk-env')
+  assert.equal(await resolveDshKey(ctx(undefined), { DEEPSEEK_API_KEY: 'sk-env' }), 'sk-env')
+  assert.equal(await resolveDshKey({}, {}), '')
+  assert.equal(await resolveDshKey(null, {}), '')
+})
+
+test('软件启动时带上 DeepSeek Harness 的 Key；换了 Key 经本机接口告诉软件；设置页调不到 dsh_key', async () => {
+  let key = 'sk-1'
+  const { helper, L, spawned } = helperWith({ resolveKey: async () => key })
+  await helper.boot()
+  const run = spawned.find((s) => s.file === L.pythonw)
+  assert.equal(run.opts.env.AIW_DSH_DEEPSEEK_KEY, 'sk-1')
+  assert.equal(helper.hasKey, true)
+  const token = run.opts.env.AIW_CONTROL_TOKEN
+  const eng = await fakeEngine(L.data, token, (m, a) => (m === 'dsh_key' ? { ok: true, data: { has_key: !!a[0] } } : { ok: true, data: null }))
+  try {
+    assert.equal(await helper.refreshKey(), false)                  // 没变：不打扰软件
+    assert.equal(eng.calls.length, 0)
+    key = 'sk-2'
+    assert.equal(await helper.refreshKey(), true)
+    assert.deepEqual(eng.calls.at(-1), { method: 'dsh_key', args: ['sk-2'] })
+    const no = await helper.call('dsh_key', ['sk-evil'])
+    assert.equal(no.ok, false)
+    assert.ok(!eng.calls.some((c) => c.args[0] === 'sk-evil'))
+    const snap = await helper.snapshot()
+    assert.equal(snap.dshKey, true)
+    assert.ok(!JSON.stringify(snap).includes('sk-2'), '仪表盘里不带 Key 本身')
+  } finally {
+    await eng.close()
+  }
+  const stopping = helper.stop()
+  run.child.emit('exit', 0, null)
+  await stopping
+})
 
 test('设置页：准备好环境后启动软件（带口令），仪表盘从软件取数据，按钮转给软件', async () => {
   let eng

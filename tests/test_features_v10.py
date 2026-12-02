@@ -107,7 +107,7 @@ class UploadWaitTests(unittest.TestCase):
         order = []
         with mock.patch.object(pub, "_visible_text", return_value=""), \
                 mock.patch.object(pub, "declare_ai", return_value=True), \
-                mock.patch.object(pub, "wait_upload", side_effect=lambda *a: order.append("wait")), \
+                mock.patch.object(pub, "wait_upload", side_effect=lambda *a, **k: order.append("wait")), \
                 mock.patch.object(pub, "_handle_verify", return_value=False), \
                 mock.patch.object(pub, "_published", return_value=True), \
                 mock.patch.object(pub, "_settle", side_effect=lambda *a: order.append("settle")):

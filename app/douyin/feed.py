@@ -425,6 +425,43 @@ class Feed:
             pass
         self.b.pause(0.5, 1.0)
 
+    def _comments_loading(self) -> bool:
+        """评论区还转着“加载中”。"""
+        try:
+            root = self.b.find("comment_list", timeout=300)
+            loc = (root or self.b.page).get_by_text("加载中", exact=False).first
+            return bool(loc.is_visible(timeout=300))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _wait_comments_loading(self, max_s: float = 15.0) -> None:
+        """评论区一直“加载中”（2026-12-02：等了 11 秒还在转圈，就当成了“没读到评论”）：再等一会儿；
+        中途在评论区里轻轻滚一下（抖音常常要滚一下才去加载），还不行就重新点一次“评论”。"""
+        end = time.time() + max_s
+        nudged = reopened = False
+        while time.time() < end:
+            if self.b.find("comment_item", timeout=1500) is not None:
+                return
+            if not self._comments_loading():
+                return
+            if not nudged and time.time() > end - max_s * 0.6:
+                nudged = True
+                try:
+                    box = self.b.find("comment_list", timeout=500)
+                    if box is not None:
+                        box.hover(timeout=1500)
+                        self.b.page.mouse.wheel(0, 300)
+                        self.b.pause(0.4, 0.8)
+                        self.b.page.mouse.wheel(0, -300)
+                except Exception:  # noqa: BLE001
+                    pass
+            elif nudged and not reopened and time.time() > end - max_s * 0.3:
+                reopened = True
+                tab = self.b.find("detail_comment_tab", timeout=500)
+                if tab is not None:
+                    self.b.safe_click(tab, "“评论”页签")
+            cancel.sleep(0.5)
+
     _comments_dumped: set = set()  # 每种情况（标签）只自动保存一次页面，方便校准，不刷屏
 
     def read_comments(self, n: int = 8) -> list[dict]:
@@ -440,6 +477,8 @@ class Feed:
                     self.b.find("comment_item", timeout=6000)
             else:
                 self.b.find("comment_item", timeout=3000)
+        if self.b.find("comment_item", timeout=300) is None and self._comments_loading():
+            self._wait_comments_loading()
         out = []
         for item in self.b.find_all("comment_item")[:n]:
             c = self._parse_comment(item)

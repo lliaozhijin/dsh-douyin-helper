@@ -7,6 +7,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 
 from . import APP_NAME
+from .llm import dshkey  # 最先读走 DeepSeek Harness 交过来的 API Key，之后开的浏览器等子进程不会带上它（见 dshkey.py）
 from .paths import DATA_DIR, LOG_DIR, WEB_DIR, ensure_dirs
 
 _SINGLE_INSTANCE_PORT = 49281
@@ -213,6 +214,8 @@ def main() -> None:
     from .db import Database
 
     db = Database()
+    if DSH_MODE:
+        dshkey.fill_default_tasks(db)      # 插件版：模型还没分配就先用 DeepSeek Harness 的 DeepSeek
     agent = Agent(db)
     agent.start()
     api = Api(db, agent)

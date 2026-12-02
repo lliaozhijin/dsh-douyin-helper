@@ -5,7 +5,8 @@ sprites/ 里每个动作一张透明背景的精灵图（WebP）+ manifest.json�
 - stand 站立：平时一直循环；
 - pat 摸头：鼠标单击她时；
 - struggle 挣扎：鼠标按住拖动时（先放一遍开头，再循环中间那段，松手落地后淡回站立）；
-- balloon 吹气球 / cat 逗猫 / sleep 呼呼大睡 / wave 挥手 / listen 听语音 / computer 玩电脑：待机时她自己随机做。
+- balloon 吹气球 / cat 逗猫 / sleep 呼呼大睡 / wave 挥手 / listen 听语音 / computer 玩电脑：待机时她自己随机做；
+- walk 左右走动：待机时在脚下（任务栏、窗口顶上）走来走去，原地走的帧 + 窗口按 plan.dx 挪位置（见 tools/pet_sprites/make_walk.py）。
 每个动作的播放方案写在 manifest 的 plan 里：正放区间、倒放回站立，以及哪些帧能和站立直接切换（enter / exit / jump，
 tools/pet_sprites/transitions.py 算的）。动作之间不用叠化（两个半透明的人叠在一起，12 帧/秒下看着一卡一卡的）：
 姿势对得上就直接切；对不上就放一段“转场”——先压扁一下、冒几颗小星星、再弹起来变成新的姿势，按窗口刷新的速度放，很顺。
@@ -20,6 +21,7 @@ from PIL import Image
 
 SPRITE_DIR = Path(__file__).with_name("sprites")
 IDLE = "stand"
+WALK = "walk"           # 左右走动：plan 里 left / right 两段循环、turn 往右掉头（正放）、core 原地转身（倒放 = 往左掉头）
 
 
 class Sprites:
@@ -134,6 +136,8 @@ class Player:
         self.pending = ""               # 等站立放到对得上的帧再开始的动作
         self.pending_wait = 0
         self._waiting = False
+        self.walking = 0                # 正在走路：-1 往左 / 1 往右 / 0 没在走
+        self._still_from = -1           # seq 里从这一项起是原地转身（倒放），不挪位置（-1：没有）
 
     @property
     def busy(self) -> bool:
@@ -155,8 +159,56 @@ class Player:
                 return
         self._start(aid, self.shown())
 
+    def can_walk(self) -> bool:
+        return WALK in self.sp.actions
+
+    def walk(self, d: int) -> None:
+        """往左（d < 0）/ 往右走：循环走路的那一段，窗口由外面按 velocity() 挪。
+        从站立开始先转场（站立是正面，走路是侧面）；正在往反方向走：先把这一步走完，再掉头。"""
+        if not self.can_walk():
+            return
+        d = -1 if d < 0 else 1
+        p = self.sp.plan(WALK)
+        loop = tuple(int(v) for v in (p["left"] if d < 0 else p["right"]))
+        if self.cur == WALK and self.holding and self.walking == d:
+            return
+        self.preload(WALK)
+        still = -1
+        if self.cur == WALK and self.holding and self.walking == -d and self.pos >= len(self.seq):
+            a, b = self._hold_loop
+            rest = [(WALK, i) for i in range(self.loop_i + 1, b + 1)]        # 这一圈走完（姿势接得上）
+            if d > 0:
+                t0, t1 = (int(v) for v in p["turn"])
+                seq = rest + [(WALK, i) for i in range(t0, t1 + 1)]           # 视频里就是这么转过来的
+            else:
+                c0, c1 = (int(v) for v in p.get("core") or p["turn"])
+                seq = rest + [(WALK, i) for i in range(c1, c0 - 1, -1)]       # 原地转身倒着放 = 往另一边转
+                still = len(rest)
+        else:
+            seq = [("pop", self.shown(), (WALK, loop[0]))]
+        self.pending = ""
+        self.cur, self.holding, self.walking = WALK, True, d
+        self.seq, self.pos, self.fx_t, self.acc = seq, 0, 0.0, 0.0
+        self._still_from = still
+        self._hold_loop = loop
+        self.loop_i = loop[0]
+
+    def velocity(self) -> float:
+        """现在显示的这一帧走路该挪多快（画布像素 / 秒，往右为正）。转场、没解开、倒放转身时是 0。"""
+        if self.cur != WALK or not self.walking or not self.ready(WALK):
+            return 0.0
+        d = self.current()
+        if d[0] != WALK:
+            return 0.0
+        if 0 <= self._still_from <= self.pos < len(self.seq):
+            return 0.0
+        dx = self.sp.plan(WALK).get("dx") or []
+        i = int(d[1])
+        return float(dx[i]) * self.sp.fps if 0 <= i < len(dx) else 0.0
+
     def _start(self, aid: str, from_desc) -> None:
         self.pending = ""
+        self.walking = 0
         seq, resume = timeline(self.sp, aid, from_desc)
         self.cur, self.seq, self.pos, self.holding, self.resume = aid, seq, 0, False, resume
         self.fx_t = 0.0
@@ -169,6 +221,7 @@ class Player:
         a, b = p.get("intro", [0, 0])
         frm = self.shown()
         self.pending = ""
+        self.walking = 0
         self.cur, self.holding = aid, True
         self.seq = [] if (frm[0] == IDLE and frm[1] in (p.get("enter") or [])) else [("pop", frm, (aid, int(a)))]
         self.seq += [(aid, i) for i in range(int(a), int(b) + 1)]
@@ -188,9 +241,11 @@ class Player:
         self.fx_t = 0.0
         self.resume = 0
         self.holding = False
+        self.walking = 0
 
     def stop(self) -> None:
         self.cur, self.seq, self.pos, self.holding, self.pending = IDLE, [], 0, False, ""
+        self.walking = 0
         self.idle_i = 0
         self.fx_t = 0.0
 
@@ -280,7 +335,7 @@ class Renderer:
 
     站立、摸头、挣扎一直留着（随时要用）；随机动作要做之前在后台解开，做完换下一个时丢掉，内存不会越用越多。"""
 
-    RESIDENT = (IDLE, "pat", "struggle")
+    RESIDENT = (IDLE, "pat", "struggle", WALK)
     _DECODE = threading.Lock()       # 一次只解开一张图，内存峰值不叠加
 
     def __init__(self, sp: Sprites, scale: float):
@@ -308,7 +363,8 @@ class Renderer:
         self._memo = (None, b"")
         self._build(IDLE, self._gen)            # 站立马上要显示：直接在这里解开
         for aid in self.RESIDENT[1:]:
-            self.preload(aid)
+            if aid in self.sp.actions:          # 老的精灵图里没有走路
+                self.preload(aid)
 
     def ready(self, aid: str) -> bool:
         return aid in self._acts
@@ -387,7 +443,8 @@ class Renderer:
         out = Image.new("RGBa", (self.sw, self.sh), (0, 0, 0, 0))
         out.paste(img, (round(fx - fx * sx), round(fy - fy * sy - hop)))
         arr = np.asarray(out).copy()
-        sp = self._sparkles(p)
+        # 开始走 / 停下来：只压一下就好，不冒星星（走走停停很常见，每次都冒星星太闹）
+        sp = None if WALK in (a[0], b[0]) else self._sparkles(p)
         if sp is not None:
             sa = sp[..., 3:4].astype(np.uint16)
             arr = (sp.astype(np.uint16) + (arr.astype(np.uint16) * (255 - sa) + 127) // 255).astype(np.uint8)
