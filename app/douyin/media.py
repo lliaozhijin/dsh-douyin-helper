@@ -52,7 +52,7 @@ def video_frames(path, duration: float, n: int = FRAMES) -> list[bytes]:
         try:
             r = subprocess.run([_ffmpeg(), "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(path),
                                 "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
-                               capture_output=True, timeout=60, creationflags=0x08000000 if os.name == "nt" else 0)
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=0x08000000 if os.name == "nt" else 0)
         except Exception as e:  # noqa: BLE001
             log.info("视频截不了图：%s", e)
             break

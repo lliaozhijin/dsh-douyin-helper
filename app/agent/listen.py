@@ -22,6 +22,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -64,7 +65,8 @@ def decode_audio(path: str, seconds: int = MAX_SECONDS):
             "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-"]
     try:
         # 整段转文字时视频可能很长：按长度放宽时间（以前固定 2 分钟，长视频会超时）
-        r = subprocess.run(args, capture_output=True, timeout=max(120, int(seconds) // 15), creationflags=flags)
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=max(120, int(seconds) // 15),
+                           creationflags=flags)
     except Exception:  # noqa: BLE001
         return None
     raw = r.stdout or b""
@@ -80,7 +82,8 @@ def has_audio(path: str) -> bool | None:
     try:
         from ..publish.narrate import ffmpeg_exe
         exe = ffmpeg_exe()
-        r = subprocess.run([exe, "-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=60,
+        r = subprocess.run([exe, "-nostdin", "-hide_banner", "-i", str(path)], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=60,
                            creationflags=0x08000000 if sys.platform == "win32" else 0)
     except Exception:  # noqa: BLE001
         return None
@@ -159,13 +162,20 @@ def probe_main(argv: list[str]) -> int:
     return 0
 
 
-PROBE_TIMEOUT = 300             # 模型已经下好了，试加载只是读文件 + 转 2 秒声音：5 分钟足够
+PROBE_TIMEOUT = 120             # 模型已经下好了，试加载只是读文件 + 转 2 秒声音：一般十几秒，2 分钟足够
+# 试加载之外，在软件（剪映服务）里正式加载模型最多等多久。以前没有上限：2026-12-03 那台电脑上一直停在
+# “检查语音组件能不能在这台电脑上用”，等满 30 分钟才被剪映服务的“卡住了”检查叫停
+LOAD_WAIT_S = 120
 PROBE_TIMEOUT_DOWNLOAD = 1800   # 模型还没下（刷视频时顺便听的那条路）：小进程里自己下，给足时间
 
 
 def _run_probe(cmd: list[str], timeout: float, cancelled=lambda: False):
     """开小进程试加载；等的时候每秒看一眼要不要取消。返回 CompletedProcess（和 subprocess.run 一样）。"""
-    proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+    # stdin 一定要给 DEVNULL：剪映服务（MCP）的标准输入是一根管道，主线程一直卡在读它上面。小进程如果继承了这根管道，
+    # Python 一启动就要查一下标准输入是不是控制台——在 Windows 上，这个查询要等那边“读”完才轮得到，
+    # 而那边要等这件活做完才会再收到消息：两边互相等，小进程永远起不来（这就是 2026-12-03 卡在“检查语音组件”的原因）
+    proc = subprocess.Popen(cmd, cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=NO_WINDOW)
     end = time.time() + timeout
     try:
         while True:
@@ -431,11 +441,43 @@ class Listener:
             except ModelCancelled:
                 raise RuntimeError("取消了") from None
         say("检查语音组件能不能在这台电脑上用（第一次要十几秒）", 0.9)
-        model = self._load(size, cancelled=cancelled)
+        model = self._load_guarded(size, cancelled)
         if model is None:
             raise RuntimeError(self._broken or "语音模型没准备好")
         say("语音识别模型准备好了", 1.0)
         return model
+
+    def _load_guarded(self, size: str, cancelled=lambda: False):
+        """加载模型（含先在小进程里试一下），但最多等这么久：卡住了就报清楚原因，不再一直等下去。
+        卡住的那个线程停不下来，留在后台（之后加载好了也照样能用）。"""
+        if self._model is not None and self._size == size:
+            return self._model
+        box: dict = {}
+
+        def work():
+            try:
+                box["model"] = self._load(size, cancelled=cancelled)
+            except BaseException as e:  # noqa: BLE001
+                box["error"] = e
+
+        t = threading.Thread(target=work, name="load-whisper", daemon=True)
+        t.start()
+        limit = PROBE_TIMEOUT * len(COMPUTE_TYPES) + LOAD_WAIT_S
+        end = time.time() + limit
+        while t.is_alive():
+            t.join(1.0)
+            if not t.is_alive():
+                break
+            if cancelled():
+                raise RuntimeError("取消了")
+            if time.time() > end:
+                self._broken = (f"语音组件加载了 {limit // 60} 分钟还没好，像是卡住了（这次先不用语音识别）。"
+                                "重启一下 DeepSeek（或软件）再试；还不行就把 logs 里的 app.log 和 mcp-jianying.log 发给开发者")
+                log.warning("听不了素材里的声音：%s", self._broken)
+                return None
+        if "error" in box:
+            raise box["error"]
+        return box.get("model")
 
     def _load(self, size: str, cancelled=lambda: False):
         size = size if size in SIZES else "base"

@@ -99,7 +99,7 @@ def _exe(name: str) -> str:
 def _node_ok(path: str) -> bool:
     try:
         flags = 0x08000000 if sys.platform == "win32" else 0
-        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=10, creationflags=flags).stdout
+        out = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, creationflags=flags).stdout
         return _vkey(out)[:1] >= (22,)
     except Exception:  # noqa: BLE001
         return False

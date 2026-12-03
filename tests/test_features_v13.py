@@ -648,9 +648,81 @@ class PublishUploadTests(unittest.TestCase):
             P.wait_upload(b, True, tab=tab, watch=w)
         self.assertLess(time.time() - t0, 5)
 
-    def test_unknown_state_waits_longer_than_before(self):
+    def test_unknown_state_does_not_wait_long(self):
         from app.douyin import publish as P
-        self.assertGreaterEqual(P.UPLOAD_UNKNOWN_S, 120)
+        self.assertLessEqual(P.UPLOAD_UNKNOWN_S, 60)
+
+    def _real(self, html: str):
+        from tests.test_features_v11 import _launch
+        try:
+            pw, br = _launch()
+        except Exception as e:  # noqa: BLE001
+            self.skipTest(f"没有可用的浏览器：{e}")
+        self.addCleanup(pw.stop)
+        self.addCleanup(br.close)
+        from app.douyin.browser import DouyinBrowser
+        from app.douyin.selectors import DEFAULT_SELECTORS
+        ctx = br.new_context()
+        page = ctx.new_page()
+        page.set_content(html)
+        b = DouyinBrowser.__new__(DouyinBrowser)
+        b.sel, b.ctx, b._page = dict(DEFAULT_SELECTORS), ctx, page
+        b.dump = mock.Mock(return_value="debug/x")
+        return b
+
+    def test_hover_only_reupload_button_counts_as_done_right_away(self):
+        # 2026-12-02：传完了，“重新上传”在视频卡片上，鼠标移上去才显示——以前只认看得见的，每次都干等
+        from app.douyin import publish as P
+        b = self._real("<div class=long-card><video></video><div class=mask style='display:none'>"
+                       "<span>重新上传</span><span>预览视频</span></div></div><div>作品描述</div>")
+        t0 = time.time()
+        P.wait_upload(b, is_video=True)
+        self.assertLess(time.time() - t0, 3)
+        b.dump.assert_not_called()
+
+    def test_leftover_cancel_word_with_reupload_button_counts_as_done(self):
+        # 有的版本传完后“取消上传”还留在卡片上（看得见）：有“重新上传”、没有进度数字，连着几秒就算传完
+        from app.douyin import publish as P
+        b = self._real("<div class=card><span>取消上传</span><span style='display:none'>重新上传</span></div>")
+        with mock.patch.object(P.cancel, "sleep", side_effect=lambda s: time.sleep(min(s, 0.5))):
+            t0 = time.time()
+            P.wait_upload(b, is_video=True)
+        self.assertLess(time.time() - t0, 10)
+
+    def test_hundred_percent_counts_as_done(self):
+        from app.douyin import publish as P
+        b = self._real("<div class=card><span>上传中</span><span>100%</span></div>")
+        with mock.patch.object(P.cancel, "sleep", side_effect=lambda s: time.sleep(min(s, 0.5))):
+            t0 = time.time()
+            P.wait_upload(b, is_video=True)
+        self.assertLess(time.time() - t0, 10)
+
+    def test_a_long_wait_saves_the_page_once_for_calibration(self):
+        from app.douyin import publish as P
+        b = self._real("<div class=card><span>上传中</span><span>35%</span></div>")
+        with mock.patch.object(P, "UPLOAD_SLOW_S", 0), mock.patch.object(P, "UPLOAD_MAX_S", 3), \
+                mock.patch.object(P.cancel, "sleep", side_effect=lambda s: time.sleep(min(s, 0.3))), \
+                self.assertLogs("app.douyin.publish", "WARNING") as cm, self.assertRaises(P.PublishError):
+            P.wait_upload(b, is_video=True)
+        self.assertTrue(any("上传中" in ln and "35%" in ln for ln in cm.output), cm.output)
+        self.assertEqual([c.args[0] for c in b.dump.call_args_list].count("creator_upload_waiting"), 1)
+
+    def test_image_tab_lookup_no_longer_shadows_the_page(self):
+        src = (ROOT / "app" / "douyin" / "publish.py").read_text("utf-8")
+        self.assertIn('img_tab = b.find("creator_tab_image"', src)
+        self.assertNotIn('    tab = b.find("creator_tab_image"', src)
+
+    def test_still_uploading_is_not_done_even_if_the_button_is_in_the_page(self):
+        from app.douyin import publish as P
+        b = self._real("<div style='display:none'>上传中</div><div class=card><span>上传中</span><span>35%</span>"
+                       "<span style='display:none'>重新上传</span></div>")
+        shown = []
+        with mock.patch.object(P, "UPLOAD_MAX_S", 20), \
+                mock.patch.object(P.cancel, "sleep", side_effect=lambda s: time.sleep(min(s, 0.5))), \
+                mock.patch.object(P.time, "time", side_effect=lambda c=[0.0]: c.__setitem__(0, c[0] + 0.6) or c[0]):
+            with self.assertRaises(P.PublishError):
+                P.wait_upload(b, is_video=True, step=shown.append)
+        self.assertTrue(any("已传 35%" in t for t in shown), shown)
 
 
 class VoiceRetryTests(unittest.TestCase):
@@ -663,6 +735,133 @@ class VoiceRetryTests(unittest.TestCase):
             r = voice._post("https://x", {}, {}, None)
         self.assertIs(r, good)
         self.assertEqual(post.call_count, 2)
+
+
+# ---------------------------------------------------------------- 剪映卡在“检查语音组件”（2026-12-03）
+class JianyingVoiceStuckTests(unittest.TestCase):
+    def test_probe_child_never_inherits_the_mcp_stdin(self):
+        from app.agent import listen as L
+        seen = {}
+
+        class P:
+            returncode = 0
+
+            def __init__(self, cmd, **kw):
+                seen.update(kw)
+
+            def communicate(self, timeout=None):
+                return b"", b""
+
+            def poll(self):
+                return 0
+
+        with mock.patch.object(L.subprocess, "Popen", P):
+            L._run_probe(["x"], 5)
+        self.assertIs(seen.get("stdin"), L.subprocess.DEVNULL)
+
+    def test_every_captured_child_process_gets_its_own_stdin(self):
+        # 剪映服务里开的任何小进程都不能继承它的标准输入（MCP 管道），不然可能和它互相等死
+        import re as _re
+        bad = []
+        for f in (ROOT / "app").rglob("*.py"):
+            src = f.read_text("utf-8")
+            for m in _re.finditer(r"subprocess\.(?:run|Popen)\((.*?)\)\s*(?:#.*)?$", src, _re.S | _re.M):
+                call = m.group(1)
+                if ("capture_output" in call or "stdout=" in call or "stderr=" in call) and "stdin=" not in call:
+                    bad.append(f"{f.relative_to(ROOT)}:{src[:m.start()].count(chr(10)) + 1}")
+        self.assertEqual(bad, [])
+
+    def test_a_stuck_model_load_gives_up_with_a_clear_reason(self):
+        from app.agent import listen as L
+        lis = L.Listener()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        with mock.patch.object(L, "PROBE_TIMEOUT", 0), mock.patch.object(L, "LOAD_WAIT_S", 1), \
+                mock.patch.object(L.Listener, "_load", side_effect=lambda size, cancelled=None: gate.wait(30)), \
+                mock.patch.object(L, "installed", return_value=True), \
+                mock.patch.object(L, "local_model", return_value=Path(".")):
+            t0 = time.time()
+            with self.assertRaises(RuntimeError) as cm:
+                lis.prepare("base", lambda t, f: None)
+        self.assertLess(time.time() - t0, 6)
+        self.assertIn("卡住了", str(cm.exception))
+
+    def test_cut_job_still_finishes_when_speech_recognition_is_unavailable(self):
+        from app.edit import cut
+        from app.tools.jobs import Job
+        from tests.test_features_v11 import fake_jy
+        drafts = Path(tempfile_dir())
+        src = Path(tempfile_dir()) / "口播.mp4"
+        src.write_bytes(b"x")
+        jy, patch = fake_jy()
+        tools = mock.Mock()
+        tools.out_dir.return_value = Path(tempfile_dir())
+        job = Job("cut", str(src), {"jy_drafts": str(drafts), "how": "剪精华"})
+        with patch, mock.patch("app.edit.jianying.probe", return_value={"duration": 9.0, "width": 1080, "height": 1920,
+                                                                          "audio": True}), \
+                mock.patch("app.agent.listen.Listener.prepare", side_effect=RuntimeError("语音组件加载了 9 分钟还没好，像是卡住了")), \
+                mock.patch("app.tools.asr.transcribe_words") as tw:
+            cut.run_cut_job(tools, job)
+        tw.assert_not_called()
+        self.assertIn("语音识别这次用不了", job.warning)
+        self.assertIn("卡住了", job.warning)
+        self.assertEqual(jy.scripts[0].segs[0][1].target_timerange.duration, 9_000_000)
+
+    def test_cancel_during_model_prepare_still_cancels(self):
+        from app.edit import cut
+        from app.tools.jobs import Job
+        from tests.test_features_v11 import fake_jy
+        src = Path(tempfile_dir()) / "口播.mp4"
+        src.write_bytes(b"x")
+        jy, patch = fake_jy()
+        tools = mock.Mock()
+        tools.out_dir.return_value = Path(tempfile_dir())
+        job = Job("cut", str(src), {"jy_drafts": tempfile_dir()})
+        with patch, mock.patch("app.edit.jianying.probe", return_value={"duration": 9.0, "width": 1, "height": 1,
+                                                                          "audio": True}), \
+                mock.patch("app.agent.listen.Listener.prepare", side_effect=RuntimeError("取消了")):
+            with self.assertRaises(RuntimeError):
+                cut.run_cut_job(tools, job)
+
+    def test_failed_jianying_job_copies_the_server_log_into_app_log(self):
+        from app.mcp import client as C
+        d = Path(tempfile_dir())
+        now = time.time()
+        old = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 3600))
+        new = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+        (d / "mcp-jianying.log").write_text(
+            f"{old},000 [WARNING] x: 上次的事\n{new},000 [WARNING] app.agent.listen: 语音模型用 int8 试加载失败：崩了\n"
+            "Traceback 第二行\n", "utf-8")
+        with mock.patch("app.paths.LOG_DIR", d), self.assertLogs("app.mcp.client", "WARNING") as cm:
+            C._copy_server_log(now - 60)
+        text = "\n".join(cm.output)
+        self.assertIn("试加载失败", text)
+        self.assertIn("Traceback 第二行", text)
+        self.assertNotIn("上次的事", text)
+
+    def test_stuck_on_the_voice_step_says_so(self):
+        from app.mcp import client as C
+        stop = threading.Event()
+
+        def beat():
+            if stop.wait(0.3):
+                return None
+            return json.dumps({"jsonrpc": "2.0", "method": "notifications/progress",
+                               "params": {"progressToken": "p1", "progress": 0.13,
+                                          "message": "检查语音组件能不能在这台电脑上用（第一次要十几秒）"}}).encode() + b"\n"
+
+        with mock.patch("app.mcp.client.subprocess.Popen", return_value=_FakeProc([beat] * 200)):
+            c = C.McpClient(["x"])
+        with mock.patch.object(C, "STUCK_S", 1.5), self.assertRaises(C.McpError) as cm:
+            c.call_tool("jianying_make_video", {}, timeout=60, idle=30, progress=lambda p, m: None)
+        stop.set()
+        self.assertIn("语音组件", str(cm.exception))
+        self.assertIn("重启", str(cm.exception))
+
+
+def tempfile_dir() -> str:
+    import tempfile
+    return tempfile.mkdtemp()
 
 
 # ---------------------------------------------------------------- 通知面板一直转圈

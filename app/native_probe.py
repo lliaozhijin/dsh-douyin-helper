@@ -108,7 +108,9 @@ def import_ok(module: str, pkg: str = "") -> str:
         except OSError:
             pass
     try:
-        r = subprocess.run(command(["--probe-import", module, str(out)]), cwd=str(ROOT), capture_output=True,
+        # stdin 给 DEVNULL：见 agent/listen.py 的 _run_probe（在剪映服务里开小进程时，继承它的标准输入会卡死）
+        r = subprocess.run(command(["--probe-import", module, str(out)]), cwd=str(ROOT), stdin=subprocess.DEVNULL,
+                           capture_output=True,
                            timeout=180, creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
         return f"试着加载 {module} 太久没反应（这次先不用，下次启动再试）"

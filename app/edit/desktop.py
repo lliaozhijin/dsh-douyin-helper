@@ -234,7 +234,7 @@ def process_running(image: str) -> bool:
     if not _WIN:
         return False
     try:  # pragma: no cover
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH"], capture_output=True, text=True,
+        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                              timeout=10, creationflags=0x08000000).stdout
     except Exception:  # noqa: BLE001
         return False

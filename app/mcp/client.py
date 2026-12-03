@@ -34,6 +34,32 @@ class McpError(RuntimeError):
     pass
 
 
+SERVER_LOG = "mcp-jianying.log"
+
+
+def _copy_server_log(since: float, limit: int = 40) -> None:
+    """剪映那件活没做成：把剪映服务这次记下的警告 / 报错（它单独记在 logs\\mcp-jianying.log）抄一份到 app.log，
+    发日志的时候只发 app.log 也能看到它那边出了什么事（2026-12-03 那次只看得到“卡住了”，看不到为什么）。"""
+    try:
+        from ..paths import LOG_DIR
+        path = LOG_DIR / SERVER_LOG
+        if not path.exists():
+            return
+        cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since - 5))
+        lines, keep = path.read_text(encoding="utf-8", errors="replace").splitlines()[-400:], False
+        out = []
+        for ln in lines:
+            stamp = ln[:19]
+            if len(stamp) == 19 and stamp[4] == "-" and stamp[13] == ":":
+                keep = stamp >= cut
+            if keep:
+                out.append(ln)
+        if out:
+            log.warning("剪映服务那边这次记下的事（logs\\%s）：\n%s", SERVER_LOG, "\n".join(out[-limit:]))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def server_command() -> tuple[list[str], str | None]:
     """剪映服务怎么启动：打包后是 aiWannaTikTok.exe --mcp-jianying，开发时是 python -m app.mcp.jianying_server。"""
     if getattr(sys, "frozen", False):
@@ -135,8 +161,9 @@ class McpClient:
                     if (idle and not cancelled and now - self.moved > STUCK_S
                             and not any(self.stage.startswith(w) for w in WAITING)):
                         self._give_up(rid)
-                        raise McpError(f"剪映那边在“{self.stage or '某一步'}”停了 {int(STUCK_S // 60)} 分钟没往下走，"
-                                       "像是卡住了：看看剪映是不是弹了什么窗口挡着，关掉以后再做一次")
+                        hint = ("像是语音组件加载卡住了：重启一下 DeepSeek（或软件）再做一次" if "语音" in self.stage
+                                else "像是卡住了：看看剪映是不是弹了什么窗口挡着，关掉以后再做一次")
+                        raise McpError(f"剪映那边在“{self.stage or '某一步'}”停了 {int(STUCK_S // 60)} 分钟没往下走，{hint}")
                     if now > end:
                         if timeout >= 3600:
                             self._give_up(rid)
@@ -220,6 +247,7 @@ def run_make_via_mcp(tools, job, client_factory=None) -> None:
             told["wait"] = False
         job.step(msg or job.stage, max(job.progress, p))
 
+    began = time.time()
     try:
         job.step("连上剪映服务（MCP）", 0.01)
         client.initialize()
@@ -227,6 +255,7 @@ def run_make_via_mcp(tools, job, client_factory=None) -> None:
     except McpError as e:
         if job.stop.is_set():
             raise Cancelled() from e
+        _copy_server_log(began)
         raise JianyingError(f"剪映服务出错：{e}") from e
     finally:
         if paused["on"]:
@@ -244,4 +273,5 @@ def run_make_via_mcp(tools, job, client_factory=None) -> None:
     if status == "cancelled" or job.stop.is_set():
         raise Cancelled()
     if res.get("isError") or status != "done":
+        _copy_server_log(began)
         raise JianyingError(data.get("error") or text or "剪映服务没做成")

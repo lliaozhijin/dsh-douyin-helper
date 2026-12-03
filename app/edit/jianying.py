@@ -147,7 +147,7 @@ def parse_probe(text: str) -> dict:
 
 def probe(path) -> dict:
     try:
-        r = subprocess.run([_ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+        r = subprocess.run([_ffmpeg(), "-hide_banner", "-i", str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            encoding="utf-8", errors="ignore", timeout=60,
                            creationflags=0x08000000 if os.name == "nt" else 0)
     except subprocess.TimeoutExpired as e:

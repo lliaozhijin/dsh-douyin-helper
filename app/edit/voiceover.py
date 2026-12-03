@@ -215,7 +215,7 @@ def silences(path) -> list[tuple[float, float]]:
     try:
         r = subprocess.run([jianying._ffmpeg(), "-hide_banner", "-nostats", "-i", str(path), "-af",
                             f"silencedetect=noise={SILENCE_DB}dB:d=0.2", "-f", "null", "-"],
-                           capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=60,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=60,
                            creationflags=0x08000000 if os.name == "nt" else 0)
         return parse_silences((r.stderr or "") + (r.stdout or ""))
     except Exception as e:  # noqa: BLE001

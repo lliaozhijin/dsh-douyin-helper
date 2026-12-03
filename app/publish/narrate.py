@@ -36,7 +36,7 @@ def ffmpeg_exe() -> str:
 
 def _run(args: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
     flags = 0x08000000 if sys.platform == "win32" else 0      # 不弹黑色的命令行窗口
-    return subprocess.run(args, capture_output=True, timeout=timeout, creationflags=flags)
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, creationflags=flags)
 
 
 def audio_seconds(path: Path) -> float:

@@ -248,10 +248,19 @@ def run_cut_job(tools, job) -> None:
     total = sum(v["duration"] for v in infos.values())
     size = str(opts.get("asr_model") or "base")
     lis = Listener()
+    no_asr = ""
     if any(v["audio"] for v in infos.values()):
         # 语音模型：第一次要下载（约 145 MB）、还要试一下这台电脑能不能用。以前这一步没有进度，看着像卡在 5%
         job.step("准备语音识别模型", 0.04, key="model")
-        lis.prepare(size, lambda text, frac: job.step(text, 0.04 + 0.11 * frac, key="model"), job.stop.is_set)
+        try:
+            lis.prepare(size, lambda text, frac: job.step(text, 0.04 + 0.11 * frac, key="model"), job.stop.is_set)
+        except RuntimeError as e:
+            if job.stop.is_set() or str(e) == "取消了":
+                raise
+            # 语音识别用不了（下不下来 / 这台电脑加载不了 / 加载卡住了）：不让整件活失败，
+            # 先把素材整段放进剪映草稿（和“素材里没人说话”一样），告诉你为什么没按内容剪
+            no_asr = str(e)
+            log.warning("剪视频：语音识别用不了，先整段放进草稿：%s", no_asr)
     lo, hi = 0.15, 0.80
     done_s = 0.0
     for i, f in enumerate(files):
@@ -261,7 +270,7 @@ def run_cut_job(tools, job) -> None:
         tag = f"（第 {i + 1}/{len(files)} 个）" if len(files) > 1 else ""
         job.step(f"听素材里说的话{tag}：{f.name}", base, key="listen")
         segs: list[dict] = []
-        if infos[str(f)]["audio"]:
+        if infos[str(f)]["audio"] and not no_asr:
             def heard(x, b=base, sp=span, d=dur, t=tag):
                 job.step(f"听素材里说的话{t}：已经听到 {fmt_t(x * d)} / {fmt_t(d)}", b + sp * x, key="listen")
 
@@ -274,7 +283,8 @@ def run_cut_job(tools, job) -> None:
     durations = {k: v["duration"] for k, v in infos.items()}
     title, note = "", ""
     if not sents:
-        job.warning = "素材里没有人说话：听不出内容，没法按内容剪，先把整段放进草稿了（字幕也没有）"
+        job.warning = (f"语音识别这次用不了（{no_asr[:120]}），没法按内容剪，先把整段放进草稿了（字幕也没有）" if no_asr
+                       else "素材里没有人说话：听不出内容，没法按内容剪，先把整段放进草稿了（字幕也没有）")
         ranges = [{"file": str(f), "start": 0.0, "end": durations[str(f)], "parts": []} for f in files]
     else:
         job.step(f"大模型在挑要留的句子（一共 {len(sents)} 句，一般要 10～60 秒）", 0.82, key="think")

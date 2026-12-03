@@ -80,8 +80,9 @@ def publish(b: DouyinBrowser, draft: dict, files: list[Path], step=None, wait_lo
         inp = b.wait_any("creator_file_input", timeout=90, state="attached")
         if inp is None and not is_video:
             # 页面加载好了但停在别的分页（比如“发布视频”）：点一下“发布图文”再找
-            tab = b.find("creator_tab_image", timeout=3000)
-            if tab is not None and b.safe_click(tab, "发布图文"):
+            # （别叫 tab：那是发作品的标签页本身，wait_upload 要靠它看页面还在不在）
+            img_tab = b.find("creator_tab_image", timeout=3000)
+            if img_tab is not None and b.safe_click(img_tab, "发布图文"):
                 inp = b.wait_any("creator_file_input", timeout=20, state="attached", reload_once=False)
         if inp is None:
             path = b.dump("creator_no_input")
@@ -122,7 +123,7 @@ def publish(b: DouyinBrowser, draft: dict, files: list[Path], step=None, wait_lo
                                f"（页面已保存到 {b.dump('creator_no_ai_declare')}）")
 
         step("等视频上传完成" if is_video else "等图片上传完成")
-        wait_upload(b, is_video, tab=tab, watch=watch)
+        wait_upload(b, is_video, tab=tab, watch=watch, step=step)
         _handle_verify(b, wait_verify)   # 发布前就弹了验证：先处理掉
         step("点“发布”")
         btn = b.find("creator_publish", timeout=10000)
@@ -156,7 +157,10 @@ def publish(b: DouyinBrowser, draft: dict, files: list[Path], step=None, wait_lo
 
 
 UPLOAD_MAX_S = 900     # 视频最多等多久传完
-UPLOAD_UNKNOWN_S = 120  # 这么久既没看到“上传中”也没看到“传完了”的任何迹象：认不出上传状态，按传完了处理（存一次页面）
+UPLOAD_UNKNOWN_S = 45   # 看不见“上传中”这么久、又认不出“传完了”：按传完了处理（存一次页面）
+UPLOAD_SETTLE_S = 4     # 进度 100%（或者有“重新上传”、没有进度数字）连着这么久就算传完
+UPLOADING_STRONG = ("上传中", "正在上传")
+UPLOAD_SLOW_S = 90      # 等了这么久还没认出传完：记一条日志、存一次页面（方便校准），接着等
 # 抖音创作者中心传完文件时网页自己发的“提交上传”请求（视频 / 图片），看到它返回成功就是传完了。
 # 只是看网页自己发的请求，不发任何额外请求
 UPLOAD_COMMIT = ("CommitUploadInner", "CommitImageUpload", "CommitUpload")
@@ -207,35 +211,114 @@ def _tab_gone(b: DouyinBrowser, tab) -> bool:
         return True
 
 
-def wait_upload(b: DouyinBrowser, is_video: bool, tab=None, watch: UploadWatch | None = None) -> None:
+def _visible_any(b: DouyinBrowser, words: list[str], limit: int = 6) -> str:
+    """这几个字在页面上有没有哪一处是看得见的。不只看第一处：第一处常常是藏着的模板 / 鼠标移上去才出来的按钮。"""
+    for w in words:
+        try:
+            loc = b.page.get_by_text(w, exact=False)
+            for i in range(min(loc.count(), limit)):
+                if loc.nth(i).is_visible():
+                    return w
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def _present_text(b: DouyinBrowser, words: list[str]) -> str:
+    """这几个字在页面里有没有（看不看得见都算）。“重新上传”是视频卡片上鼠标移上去才显示的按钮，
+    传完以后它就在页面里了，只是平常看不见（2026-12-02：只认看得见的，一次都没认出来，每次都干等）。"""
+    for w in words:
+        try:
+            if b.page.get_by_text(w, exact=False).count() > 0:
+                return w
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+_PCT = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
+
+
+def _upload_percent(b: DouyinBrowser) -> str:
+    """上传卡片上的百分比（只拿来显示进度，不用它判断传没传完）。"""
+    try:
+        loc = b.page.get_by_text(_PCT)
+        for i in range(min(loc.count(), 4)):
+            el = loc.nth(i)
+            if el.is_visible():
+                m = _PCT.search(el.inner_text(timeout=500) or "")
+                if m and float(m.group(1)) <= 100:
+                    return m.group(1)
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def wait_upload(b: DouyinBrowser, is_video: bool, tab=None, watch: UploadWatch | None = None, step=None) -> None:
     """等文件真正传完再点“发布”。
 
     2026-11-21：你从电脑上选了一个视频发，软件填完标题、简介（二十来秒）就点了“发布”，视频其实还在传；
-    然后马上关掉了那个标签页，上传跟着断了，作品没发出去，软件却说发布成功。以前的配音视频文件小，
-    填标题那二十秒就传完了，所以一直没出事。现在：视频要看到“重新上传”（传完了才有这个按钮）并且没有
-    “上传中”才往下走；看到“上传失败”就如实报错；最多等 15 分钟。图片也等“上传中”消失。"""
+    然后马上关掉了那个标签页，上传跟着断了，作品没发出去，软件却说发布成功。所以要等传完。
+    怎么算传完（任意一条）：
+    - 网页自己发的“提交上传”请求成功了（UploadWatch，最准）；
+    - 页面上看不见“上传中”这类字，并且视频卡片上有“重新上传”（这个按钮鼠标移上去才显示，所以只要它在页面里就算）；
+    - 都认不出来：看不见“上传中”已经 UPLOAD_UNKNOWN_S 秒，按传完了处理（存一次页面方便校准）。
+    看到“上传失败”就如实报错；最多等 15 分钟。图片看不见“上传中”就算传完。
+    step(说明)：界面上显示等了多久 / 传到百分之几。"""
     uploading, done, failed = _words(b, "creator_uploading"), _words(b, "creator_upload_done"), \
         _words(b, "creator_upload_failed")
     start = time.time()
-    last_log = start
+    last_log = last_show = start
+    idle_since = None                 # 从什么时候起看不见“上传中”
+    done_since = None                 # 从什么时候起进度 100% / 有“重新上传”且没有进度数字
+    slow_told = False
+    what = "视频" if is_video else "图片"
     while time.time() - start < UPLOAD_MAX_S:
         if _tab_gone(b, tab):
             # 2026-11-29：传到一半，发作品的标签页（整个浏览器）没了，软件却当成“认不出传没传完”接着点发布
             raise PublishError("文件还在上传时，发作品的那个页面（她的浏览器）被关掉了，作品没有发出去。"
                                "等她的浏览器重新打开后，再点一次“确认发布”")
-        if _visible_text(b, failed, 300):
+        if _visible_any(b, failed):
             raise PublishError(f"文件上传失败了（页面已保存到 {b.dump('creator_upload_failed')}），"
                                "可以检查一下网络，再点一次“确认发布”")
-        up = _visible_text(b, uploading, 300)
-        if not up and (not is_video or _visible_text(b, done, 300) or (watch is not None and watch.done)):
-            return
-        if not up and time.time() - start >= UPLOAD_UNKNOWN_S:
-            log.warning("发作品：认不出视频有没有传完（没看到“上传中”，也没看到“重新上传”），页面已保存到 %s",
-                        b.dump("creator_upload_unknown"))
-            return
-        if time.time() - last_log >= 30:
-            log.info("发作品：文件还在上传（已经等了 %d 秒）", int(time.time() - start))
-            last_log = time.time()
+        if watch is not None and watch.done:
+            return                                        # 网页自己说传完了
+        up = _visible_any(b, uploading)
+        pct = _upload_percent(b) if up else ""
+        if not up:
+            if not is_video or _present_text(b, done):
+                return
+            idle_since = idle_since or time.time()
+            if time.time() - idle_since >= UPLOAD_UNKNOWN_S:
+                log.warning("发作品：认不出视频有没有传完（没看到“上传中”，也没看到“重新上传”），页面已保存到 %s",
+                            b.dump("creator_upload_unknown"))
+                return
+        else:
+            idle_since = None
+            # 看得见“上传中 / 取消上传”这类字，但进度已经 100%，或者卡片上已经有“重新上传”而且没有进度数字了
+            # （有的版本传完后“取消上传”还留在卡片上）：连着这样几秒就算传完
+            # 明明白白写着“上传中 / 正在上传”的不算（只有“取消上传”“上传进度”这种可能是留下来的字才算）
+            finished = (pct and float(pct) >= 100) or \
+                (not pct and is_video and up not in UPLOADING_STRONG and _present_text(b, done))
+            if finished:
+                done_since = done_since or time.time()
+                if time.time() - done_since >= UPLOAD_SETTLE_S:
+                    return
+            else:
+                done_since = None
+        now = time.time()
+        if step is not None and now - last_show >= 5:
+            last_show = now
+            step(f"等{what}上传完成（{'已传 ' + pct + '%，' if pct else ''}已经等了 {int(now - start)} 秒）")
+        if not slow_told and now - start >= UPLOAD_SLOW_S:
+            # 等得久了：记一下页面上看到的是什么、存一次页面——网络真慢还是认错了，发日志过来一看就知道
+            slow_told = True
+            log.warning("发作品：%s已经等了 %d 秒还没认出传完（页面上看得到“%s”%s），页面已保存到 %s",
+                        what, int(now - start), up or "（没有上传中的字）", f"，进度 {pct}%" if pct else "",
+                        b.dump("creator_upload_waiting"))
+        if now - last_log >= 30:
+            log.info("发作品：文件还在上传（已经等了 %d 秒）", int(now - start))
+            last_log = now
         cancel.sleep(2)
     raise PublishError(f"等了 {UPLOAD_MAX_S // 60} 分钟文件还没传完（页面已保存到 {b.dump('creator_upload_slow')}），"
                        "这次没有发布。网络慢的话换个时间再点“确认发布”")

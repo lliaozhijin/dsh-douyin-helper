@@ -988,7 +988,7 @@ def extract_audio(src: Path, dest: Path, fmt: str) -> Path:
     codec = ["-c:a", "aac", "-b:a", "192k"] if fmt == "m4a" else ["-c:a", "libmp3lame", "-q:a", "2"]
     tmp = dest.with_name(dest.stem + ".part" + dest.suffix)
     r = subprocess.run([exe, "-y", "-loglevel", "error", "-i", str(src), "-vn", *codec, str(tmp)],
-                       capture_output=True, timeout=1800, creationflags=0x08000000 if sys.platform == "win32" else 0)
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=1800, creationflags=0x08000000 if sys.platform == "win32" else 0)
     if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size < 1000:
         raise RuntimeError("这个视频里的声音存不出来：" + (r.stderr or b"").decode("utf-8", "replace").strip()[-150:])
     tmp.replace(dest)

@@ -140,7 +140,7 @@ def decode(mp4: Path, cell: list[int], frames: int, exe: str | None = None):
     cmd = [exe or ffmpeg_exe(), "-v", "error", "-nostdin", "-i", str(mp4), "-an",
            "-vf", DEC_SCALE, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=300, creationflags=NO_WINDOW)
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=300, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise UnpackError(f"解 {mp4.name} 时 ffmpeg 没运行起来：{e}") from e
     if r.returncode != 0:
