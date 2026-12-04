@@ -934,8 +934,9 @@ class OwnerCommands:
             + ("7. 这是群聊，群里的人都看得到：回复里不要说私信里的事、不要暴露谁的隐私，也不要写电脑上的文件路径。\n"
                if group else "")
             + "8. 下载视频、导出文案、剪视频、配音这些是软件在电脑上做的，要花几分钟：开始做了就用 finish 只说一句"
-            "“收到～做完私信你”，不要复述要求（音色、语速、改写成什么样都不用说），也不要说已经做好了；做完软件会私信主人详情。剪视频要知道素材在哪（电脑上的文件 / 文件夹路径，或者“素材文件夹里最新的”）"
-            "和怎么剪；不清楚就 ask。\n"
+            "“收到～做完私信你”，不要复述要求（音色、语速、改写成什么样都不用说），也不要说已经做好了；做完软件会私信主人详情。剪视频只要知道素材在哪（电脑上的文件 / 文件夹路径，或者“素材文件夹里最新的”），"
+            "素材在哪不清楚才 ask；主人没说怎么剪、多长、配不配音、什么音色、转场滤镜这些，不要问，直接开始——"
+            "剪的时候会照主人的原话自己构思（主人说了的才写进参数，没说的参数一律不写）。\n"
             "9. 主人给了视频（发来 / 引用的视频卡片、贴的地址）让你下载、导出文案、配音：直接用这个视频调用 download_video / "
             "export_text / voiceover，不要先 watch_video 打开看（软件自己去读这个视频，不用你看）。改不改写按主人的原话："
             "主人说了改写才改写、配音才用改写后的文案，没说就用原文，你不用猜。"
@@ -1274,9 +1275,13 @@ class OwnerCommands:
         opts = {"mode": m, "voice": vo.get("voice", ""), "voice_clone": bool(vo.get("clone")),
                 "speed": vo.get("speed"), "volume": vo.get("volume"), "rewrite": rewrite,
                 "how": how[:500] if (rewrite or m == "cut") else "", "seconds": _num(args.get("seconds")),
-                "subtitles": not _falsy(args.get("subtitles")), "tighten": _truthy(args.get("tighten")),
+                # 字幕、原声：主人说了才写；没说的由她（大模型）在剪的时候自己定，不用软件界面里的默认设置
+                "subtitles": (not _falsy(args.get("subtitles"))) if _said(args.get("subtitles")) else None,
+                "tighten": _truthy(args.get("tighten")),
                 "transition": str(args.get("transition") or "")[:20], "filter": str(args.get("filter") or "")[:20],
-                "original_audio": _num(args.get("original_audio")) or 0, "text": text[:4000], "export": export}
+                "original_audio": _num(args.get("original_audio")) if _said(args.get("original_audio")) else None,
+                "text": text[:4000], "export": export,
+                "director": True, "brief": str(ctx.request or how)[:800]}
         what = ("剪映出成片（" + ("剪素材" if m == "cut" else ("用改写后的文案，" if rewrite else "用原文，")
                                 + voice_line(vo, cfg)) + "）")
         ok, msg = self._start_job("make", target, opts, ctx, what)
@@ -1359,7 +1364,7 @@ class OwnerCommands:
         t = str(target or "").strip()
         t = norm(t) or t
         keep = {k: v for k, v in (opts or {}).items() if k in ("rewrite", "voice", "speed", "volume", "how", "seconds",
-                                                               "tighten", "subtitles", "rewrite_extra")
+                                                               "tighten", "subtitles", "rewrite_extra", "brief")
                 and v not in (None, "")}
         return kind, t, json.dumps(keep, ensure_ascii=False, sort_keys=True)
 
@@ -1729,12 +1734,19 @@ TOOL_DOCS = [
     ("make_video", '{"video": "视频（主人发来的 shared / 地址）", "source": "或者电脑上的素材（视频文件 / 文件夹路径，latest = 素材文件夹里最新的）", '
                    '"voice": "剪映“朗读”里的音色名，主人说什么就写什么（没说就不写）", "speed": 语速倍数（没说不写）, '
                    '"volume": 音量百分比（没说不写）, "how": "怎么剪 / 改写要求（可不写）", "seconds": 成片大概多少秒（可不写）, '
-                   '"subtitles": true 或 false, "transition": "转场名（主人说了才写）", "filter": "滤镜名（主人说了才写）", '
+                   '"subtitles": true 或 false（主人说了才写）, "original_audio": 原声音量 0～1（主人说了才写）, "transition": "转场名（主人说了才写）", "filter": "滤镜名（主人说了才写）", '
                    '"export": true（主人说导出成视频 / 发给我）或 false, "text": "主人直接给的文案（可不写）"}',
      "剪视频 + 文案配音合在一起，通过 MCP 调用电脑上的剪映出成片：给视频就导出它的文案（主人说了改写才改写）、"
      "用剪映“文本朗读”按音色配音、去掉停顿、字幕对齐，画面 + 配音 + 字幕合成剪映成片草稿并打开；"
-     "给电脑上的素材又没有文案，就按要求剪一个草稿。说了导出就在剪映里导出成视频"),
+     "给电脑上的素材，就由你（大模型）看素材、自己构思整条片子：用哪些画面、多长、配不配音、配音文案和音色、转场、滤镜、"
+     "特效、标题和配文、字幕。主人说了的（音色、语速、多长、转场、滤镜、字幕、原声）写进参数照办，"
+     "没说的参数一律不写（剪的时候由大模型自己定，不用软件里的默认设置）。说了导出就在剪映里导出成视频"),
 ]
+
+
+def _said(v) -> bool:
+    """大模型解析主人的话时写了这一项（没写 / 空 = 主人没说）。"""
+    return v is not None and str(v).strip() != ""
 
 
 def _truthy(v) -> bool:

@@ -46,6 +46,10 @@ MAKE_SCHEMA = {
         "filter": {"type": "string", "description": "整段加的滤镜名（剪映里的中文名）"},
         "original_audio": {"type": "number", "description": "原视频声音的音量 0～1（默认 0：静音，只留配音）"},
         "export": {"type": "boolean", "description": "做好后在剪映里导出成视频文件（默认只出草稿并在剪映里打开）"},
+        "director": {"type": "boolean", "description": ("交给大模型当导演：没写的设置（音色、语速、时长、转场、滤镜、特效、"
+                                                        "配文、字幕、原声）由大模型看素材自己定，不用软件里的默认设置")},
+        "brief": {"type": "string", "description": "director 时：主人的原话（想要什么样的片子）"},
+        "tighten": {"type": "boolean", "description": "口播精剪：说错重说的、重复的、长停顿去掉"},
         "wait": {"type": "boolean", "description": "等做完再返回（默认 true）；false：开始做就返回，之后用 jianying_status 看进度"},
     },
     "required": ["source"],
@@ -63,7 +67,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
 ]
 OPT_KEYS = ("mode", "voice", "speed", "volume", "rewrite", "how", "text", "seconds", "subtitles", "transition",
-            "filter", "original_audio", "export")
+            "filter", "original_audio", "export", "director", "brief", "tighten")
 
 
 POLL_S = 0.05            # 标准输入里没东西时，隔多久再看一眼

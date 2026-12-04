@@ -208,7 +208,7 @@ class McpClient:
 
 
 MAKE_ARGS = ("mode", "voice", "speed", "volume", "rewrite", "how", "text", "seconds", "subtitles", "transition",
-             "filter", "original_audio", "export")
+             "filter", "original_audio", "export", "director", "brief", "tighten")
 
 
 def run_make_via_mcp(tools, job, client_factory=None) -> None:

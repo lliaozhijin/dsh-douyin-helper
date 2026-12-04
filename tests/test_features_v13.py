@@ -9,6 +9,7 @@ import random
 import sys
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1078,6 +1079,219 @@ class BrowserClosedMidwayTests(unittest.TestCase):
         self.assertFalse(a._browser_gone(None))
         b.alive.return_value = False
         self.assertTrue(a._browser_gone(None))                       # 这一轮里新开的那个也关了
+
+
+def _fake_jy_with_effects():
+    """剪映草稿组件的替身，带转场 / 滤镜 / 画面特效 / 文字动画（按中文名列出来的）和“素材时长”。"""
+    import enum
+    from tests.test_features_v11 import fake_jy
+    jy, patch = fake_jy()
+    jy.TransitionType = enum.Enum("TransitionType", {"叠化": 1, "上移": 2, "闪白": 3})
+    jy.FilterType = enum.Enum("FilterType", {"清晰": 1, "胶片": 2})
+    jy.VideoSceneEffectType = enum.Enum("VideoSceneEffectType", {"金粉": 1, "动感模糊": 2})
+    jy.TextIntro = enum.Enum("TextIntro", {"打字机": 1, "弹入": 2})
+    jy.effects, jy.filters = [], []
+    jy.TrackType.filter, jy.TrackType.effect = "filter", "effect"
+    folder_cls = jy.DraftFolder
+
+    class Folder(folder_cls):
+        def create_draft(self, *a, **k):
+            sc = super().create_draft(*a, **k)
+            sc.add_filter = lambda m, t, track_name="": jy.filters.append((m.name, t.start, t.duration, track_name))
+            sc.add_effect = lambda m, t, track_name="": jy.effects.append((m.name, t.start, t.duration, track_name))
+            return sc
+    jy.DraftFolder = Folder
+    orig_video = jy.VideoSegment
+
+    def video(m, t, **kw):
+        seg = orig_video(m, t, **kw)
+        seg.transitions = []
+        seg.add_transition = seg.transitions.append
+        return seg
+    jy.VideoSegment = video
+    orig_text = jy.TextSegment
+
+    def text(t, r, **kw):
+        seg = orig_text(t, r, **kw)
+        seg.anims = []
+        seg.add_animation = seg.anims.append
+        return seg
+    jy.TextSegment = text
+
+    class Material:                                  # 剪映自己读到的时长（比 ffprobe 读的短一点）
+        durations = {}
+
+        def __init__(self, path):
+            self.path = path
+            self.duration = Material.durations.get(path, 0)
+    jy.VideoMaterial = Material
+    return jy, patch
+
+
+class DirectorTests(unittest.TestCase):
+    """12-04：主人私信一句话让她剪片子，没说的由大模型自己定（不用软件界面里的默认设置）。"""
+
+    def _mats(self):
+        return [{"path": "D:/测试/1.mp4", "name": "1.mp4", "duration": 9.9, "width": 1080, "height": 1920,
+                 "audio": True, "sents": []},
+                {"path": "D:/测试/2.mp4", "name": "2.mp4", "duration": 6.0, "width": 1080, "height": 1920,
+                 "audio": False, "sents": []}]
+
+    def test_plan_is_cleaned_up(self):
+        from app.edit.direct import parse_plan
+        text = json.dumps({"title": "杠铃弹力带", "clips": [{"m": 1, "from": 8.4, "to": 10.03}, {"m": 3, "from": 0, "to": 2},
+                                                          {"m": 2, "from": 1, "to": 1.2}, {"m": 2, "from": 0, "to": 4}],
+                           "voice": "知性女", "speed": 9, "keep_sound": 3, "subtitles": "true",
+                           "captions": [{"clip": 1, "text": "力量从这里开始"}], "effects": [{"clip": 2, "name": "金粉"}] * 5})
+        plan, notes = parse_plan("好的：" + text, self._mats(), {}, ["知性女声", "小男孩"])
+        self.assertEqual(plan["clips"], [{"m": 1, "from": 8.4, "to": 9.9}, {"m": 2, "from": 0.0, "to": 4.0}])
+        self.assertEqual(plan["voice"], "知性女声")
+        self.assertEqual((plan["speed"], plan["keep_sound"], plan["subtitles"]), (3.0, 1.0, True))
+        self.assertEqual(len(plan["effects"]), 3)
+        plan, notes = parse_plan(json.dumps({"clips": [{"m": 1, "from": 0, "to": 3}], "voice": "外星人"}),
+                                 self._mats(), {}, ["知性女声"])
+        self.assertEqual(plan["voice"], "")
+        self.assertTrue(any("没见过" in n for n in notes))
+
+    def test_owner_words_beat_the_model(self):
+        from app.edit.direct import apply_owner, owner_said
+        fixed = owner_said({"voice": "小男孩", "seconds": 30, "transition": "", "subtitles": False, "jy_voice": "默认",
+                            "speed": None, "original_audio": 0.2})
+        self.assertEqual(fixed, {"voice": "小男孩", "seconds": 30, "subtitles": False, "original_audio": 0.2})
+        plan = apply_owner({"voice": "知性女声", "speed": 1.2, "transition": "叠化", "filter": "", "subtitles": True,
+                            "keep_sound": 0}, fixed)
+        self.assertEqual((plan["voice"], plan["subtitles"], plan["keep_sound"], plan["transition"]),
+                         ("小男孩", False, 0.2, "叠化"))
+
+    def test_lay_out_loops_or_trims_to_the_voiceover(self):
+        from app.edit.direct import lay_out
+        clips = [{"m": 1, "from": 0, "to": 3}, {"m": 2, "from": 1, "to": 3}]
+        laid = lay_out(clips, self._mats())
+        self.assertEqual([(c["at"], c["dur"], c["k"]) for c in laid], [(0.0, 3, 1), (3.0, 2, 2)])
+        laid = lay_out(clips, self._mats(), total=8.0)
+        self.assertEqual([round(c["dur"], 2) for c in laid], [3, 2, 3])
+        laid = lay_out(clips, self._mats(), total=4.0)
+        self.assertEqual([round(c["dur"], 2) for c in laid], [3, 1.0])
+
+    def _run(self, reply: dict, opts: dict | None = None, settings: dict | None = None):
+        from app.edit import direct
+        from app.tools.jobs import Job
+        folder = Path(tempfile_dir())
+        for n in ("1.mp4", "2.mp4"):
+            (folder / n).write_bytes(b"x")
+        jy, patch = _fake_jy_with_effects()
+        jy.VideoMaterial.durations = {str(folder / "1.mp4"): 9_900_000}
+        tools = mock.Mock()
+        tools.out_dir.return_value = Path(tempfile_dir())
+        tools.settings.return_value = settings or {"jy_voices": ["知性女声"], "jy_voice": "默认音色"}
+        tools.agent.brain.router.task_can_see.return_value = False
+        tools.agent.brain.router.call.return_value = types.SimpleNamespace(text=json.dumps(reply), cost=0)
+        job = Job("make", str(folder), {"jy_drafts": tempfile_dir(), "director": True,
+                                         "brief": "帮我剪个杠铃弹力带负重的商业宣传片，特效贴纸配文自由发挥", **(opts or {})})
+        probes = {"1.mp4": 10.03, "2.mp4": 6.0}
+        with patch, mock.patch("app.edit.jianying.probe", side_effect=lambda f: {
+                "duration": probes[Path(f).name], "width": 1080, "height": 1920, "audio": False}):
+            direct.run_direct_job(tools, job)
+        return jy, job, tools
+
+    def test_promo_without_voiceover(self):
+        reply = {"title": "弹力带负重", "clips": [{"m": 2, "from": 0, "to": 2.5}, {"m": 1, "from": 8.4, "to": 10.03}],
+                 "voiceover": "", "keep_sound": 0.6, "subtitles": False, "title_text": "练出爆发力",
+                 "captions": [{"clip": 1, "text": "弹力带加阻"}, {"clip": 2, "text": "杠铃负重"}], "text_intro": "弹入",
+                 "transition": "闪白", "filter": "胶片", "effects": [{"clip": 1, "name": "金粉"}], "note": "先快后慢"}
+        jy, job, tools = self._run(reply)
+        s = jy.scripts[0]
+        vids = [seg for t, seg in s.segs if seg.kind == "video"]
+        self.assertEqual(len(vids), 2)
+        self.assertEqual(vids[1].kw["source_timerange"].start, 8_400_000)
+        self.assertLessEqual(vids[1].kw["source_timerange"].end, 9_900_000)          # 按剪映读到的时长收住
+        self.assertEqual(len(vids[0].transitions), 1)
+        texts = {t: [seg.material for tt, seg in s.segs if tt == t] for t in ("标题", "配文")}
+        self.assertEqual(texts, {"标题": ["练出爆发力"], "配文": ["弹力带加阻", "杠铃负重"]})
+        self.assertEqual(s.tracks.get("滤镜"), "filter")
+        self.assertEqual(s.tracks.get("特效"), "effect")
+        self.assertEqual(jy.filters[0][0], "胶片")
+        self.assertEqual(jy.effects[0][:3], ("金粉", 0, 2_500_000))
+        prompt = tools.agent.brain.router.call.call_args.args[2]
+        for w in ("商业宣传片", "[素材1] 1.mp4", "闪白", "胶片", "金粉", "知性女声", "贴纸"):
+            self.assertIn(w, prompt)
+        self.assertNotIn("默认音色", prompt)                                           # 软件界面里的默认音色不用
+        self.assertIn("贴纸", job.warning)
+        self.assertIn("先快后慢", job.note)
+        self.assertIn("原声 60%", job.note)
+
+    def test_owner_set_transition_is_used_and_shown_as_fixed(self):
+        reply = {"clips": [{"m": 1, "from": 0, "to": 3}, {"m": 2, "from": 0, "to": 3}], "transition": "叠化"}
+        jy, job, tools = self._run(reply, {"transition": "上移"})
+        vids = [seg for t, seg in jy.scripts[0].segs if seg.kind == "video"]
+        self.assertEqual(vids[0].transitions[0].name, "上移")
+        self.assertIn("转场：上移（主人定的", tools.agent.brain.router.call.call_args.args[2])
+
+    def test_voiceover_uses_the_models_script_and_voice_not_the_defaults(self):
+        reply = {"clips": [{"m": 1, "from": 0, "to": 3}], "voiceover": "每一次发力都算数。", "voice": "知性女声",
+                 "speed": 1.1, "subtitles": True}
+        seen = {}
+
+        def fake_vo(tools, job):
+            seen.update(job.opts)
+            job.vo = {"plan": [{"i": 0, "at": 0.3, "dur": 2.0, "text": "每一次发力都算数", "parts": [
+                {"at": 0.3, "len": 2.0, "src": 0.0}]}], "mapping": {0: "D:/配音/1.wav"}, "speed": 1.0, "volume": 1.0}
+        with mock.patch("app.edit.voiceover.run_voiceover_job", fake_vo):
+            jy, job, tools = self._run(reply)
+        self.assertEqual((seen["given_text"], seen["voice"], seen["jy_voice"], seen["speed"]),
+                         ("每一次发力都算数。", "知性女声", "", 1.1))
+        kinds = [seg.kind for t, seg in jy.scripts[0].segs]
+        self.assertIn("audio", kinds)
+        self.assertIn("text", kinds)
+
+    def test_speech_edits_still_go_to_the_cut_job(self):
+        from app.edit import produce
+        from app.tools.jobs import Job
+        for brief, want in (("口播精剪一下，去掉口误", "cut"), ("剪个宣传片", "direct")):
+            job = Job("make", "D:/测试", {"director": True, "brief": brief})
+            with mock.patch("app.edit.cut.run_cut_job") as cut, mock.patch("app.edit.direct.run_direct_job") as d:
+                produce.run_make_job(mock.Mock(), job)
+            self.assertEqual("cut" if cut.called else "direct", want, brief)
+        job = Job("make", "D:/测试", {"brief": "剪个宣传片"})              # 软件界面上点的：照旧按设置剪
+        with mock.patch("app.edit.cut.run_cut_job") as cut, mock.patch("app.edit.direct.run_direct_job") as d:
+            produce.run_make_job(mock.Mock(), job)
+        self.assertTrue(cut.called)
+        self.assertFalse(d.called)
+
+    def test_voiceover_from_dm_lets_the_model_pick_unsaid_style(self):
+        from app.edit import produce
+        from app.tools.jobs import Job
+        tools = mock.Mock()
+        tools.settings.return_value = {"jy_voices": ["知性女声", "小男孩"], "jy_voice": "默认音色"}
+        tools.agent.brain.router.call.return_value = types.SimpleNamespace(
+            text='{"voice": "小男孩", "speed": 1.2, "subtitles": false, "original_audio": 0.1, "transition": "", '
+                 '"filter": "胶片"}', cost=0)
+        job = Job("make", "https://www.douyin.com/video/1", {"director": True, "brief": "配个音，音色用知性女声",
+                                                               "voice": "知性女声", "jy_voice": "默认音色"})
+        jy, patch = _fake_jy_with_effects()
+        with patch:
+            opts = produce._director_style(tools, job, job.opts)
+        self.assertEqual((opts["voice"], opts["speed"], opts["subtitles"], opts["filter"], opts["jy_voice"]),
+                         ("知性女声", 1.2, False, "胶片", ""))
+
+    def test_dm_command_marks_director_and_leaves_unsaid_options_empty(self):
+        from app.agent.commands import Ctx, OwnerCommands
+        agent = mock.Mock(current={})
+        jobs = mock.Mock()
+        jobs.start_one.return_value = {"id": "abc"}
+        agent.tool_jobs.return_value = jobs
+        oc = OwnerCommands(agent)
+        req = "帮我剪个视频，关于“杠铃弹力带负重”训练的商业宣传片，素材在 D:/测试，特效贴纸配文自由发挥"
+        ctx = Ctx(owner={"name": "雨."}, name="雨.", call="", mid=1, request=req, rules={"owner_cmd_allow": ["tools"]})
+        oc.run_tool(None, "make_video", {"source": "D:/测试"}, ctx)
+        opts = jobs.start_one.call_args.args[2]
+        self.assertTrue(opts["director"])
+        self.assertEqual(opts["brief"], req)
+        self.assertIsNone(opts.get("subtitles"))                                # 主人没说：不写，让大模型定
+        self.assertIsNone(opts.get("original_audio"))
+        oc.run_tool(None, "make_video", {"source": "D:/测试", "subtitles": False, "original_audio": 0.3}, ctx)
+        opts = jobs.start_one.call_args.args[2]
+        self.assertEqual((opts["subtitles"], opts["original_audio"]), (False, 0.3))
 
 
 def tempfile_dir() -> str:

@@ -55,16 +55,7 @@ def video_spans(video_dur: float, total: float) -> list[tuple[float, float, floa
 
 
 def _enum_member(enum, name: str):
-    """剪映草稿组件里的转场 / 滤镜是按中文名列出来的：按名字找（找不到返回 None）。"""
-    if enum is None or not name:
-        return None
-    members = getattr(enum, "__members__", {}) or {}
-    if name in members:
-        return members[name]
-    for k, v in members.items():
-        if name in k or k in name:
-            return v
-    return None
+    return jianying.enum_member(enum, name)
 
 
 def _source_video(tools, job, source: str) -> Path:
@@ -91,15 +82,49 @@ def _source_video(tools, job, source: str) -> Path:
     return vids[0]
 
 
+# 主人要的是“口播精剪 / 去口误”这类按说的话剪的：还是走剪视频（cut.py）那套，它会按每个字的时间去停顿
+SPEECH_EDIT = re.compile(r"口播|精剪|停顿|口误|说错|重复|气口")
+
+
+def _director_style(tools, job, opts: dict) -> dict:
+    """主人私信让她做配音成片、又没说音色 / 语速 / 字幕 / 原声 / 转场 / 滤镜：让大模型定，不用软件界面里的默认设置。"""
+    from .direct import catalog, choose_style, owner_said
+    fixed = owner_said(opts)
+    if all(k in fixed for k in ("voice", "speed", "subtitles", "original_audio", "transition", "filter")):
+        return {**opts, "jy_voice": "", "jy_speed": 1.0, "jy_volume": 100}
+    agent = getattr(tools, "agent", None)
+    if agent is None:
+        raise JianyingError("没有可用的大模型，想不了怎么做")
+    cfg = tools.settings() if callable(getattr(tools, "settings", None)) else {}
+    cfg = cfg if isinstance(cfg, dict) else {}
+    voices = [str(v) for v in (cfg.get("jy_voices") or []) if str(v).strip()]
+    if opts.get("voice_clone"):
+        voices += [str(v) for v in (cfg.get("jy_clone_voices") or []) if str(v).strip()]
+    job.step("大模型在想配什么音色、要不要转场滤镜", 0.01)
+    style = choose_style(agent.brain.router, str(opts.get("brief") or opts.get("how") or ""), fixed, voices,
+                         catalog(jianying.library(), seed=getattr(job, "id", "")), str(job.title or job.url))
+    log.info("配音成片，大模型定的：%s", style)
+    return {**opts, **style, "volume": fixed.get("volume") or 100, "jy_voice": "", "jy_speed": 1.0, "jy_volume": 100}
+
+
 def run_make_job(tools, job) -> None:
     opts = dict(job.opts or {})
     source = job.url
     mode = mode_of(source, opts)
     if mode == "cut":
+        if opts.get("director") and not SPEECH_EDIT.search(str(opts.get("brief") or opts.get("how") or "")):
+            # 主人私信让她剪：没说的都由大模型自己定（不用软件界面里的默认设置），见 direct.py
+            from .direct import run_direct_job
+            job.step("只有素材、没有文案：她来构思怎么剪", 0.02)
+            run_direct_job(tools, job)
+            return
         from .cut import run_cut_job
         job.step("只有素材、没有文案：按要求剪视频", 0.02)
         run_cut_job(tools, job)
         return
+    if opts.get("director"):
+        opts = _director_style(tools, job, opts)
+        job.opts = opts
     drafts = jianying.drafts_dir(opts)
     job.span = (0.0, 0.12)
     try:

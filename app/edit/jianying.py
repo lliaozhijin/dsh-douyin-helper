@@ -203,20 +203,33 @@ class DraftBuilder:
         self._ends[track] = at + dur
         return at, dur
 
-    def video(self, path, at_s: float, dur_s: float, src_s: float, volume: float = 1.0, track: str = "主视频") -> None:
+    def video(self, path, at_s: float, dur_s: float, src_s: float, volume: float = 1.0, track: str = "主视频"):
         jy = self.jy
         self.track("video", track)
-        at, dur = self._slot(track, us(at_s), us(dur_s))
-        kw = {"source_timerange": jy.trange(us(src_s), dur)}
+        start, want = us(max(0.0, src_s)), us(dur_s)
+        # 截取的范围不能超出剪映自己读到的素材时长（12-04：ffprobe 说 10.03 秒、剪映说 9.9 秒，
+        # 最后一段要截到 10.03 秒，整个草稿就失败了）。和配音那边一样，按剪映读到的时长收一收
+        material, total = str(path), 0
+        try:
+            material = jy.VideoMaterial(str(path))
+            total = int(getattr(material, "duration", 0) or 0)
+        except Exception:  # noqa: BLE001
+            material, total = str(path), 0
+        if total > 0:
+            start = min(start, max(0, total - 100_000))
+            want = max(1000, min(want, total - start))
+        at, dur = self._slot(track, us(at_s), want)
+        kw = {"source_timerange": jy.trange(start, dur)}
         if volume != 1.0:
             kw["volume"] = float(volume)
         try:
-            seg = jy.VideoSegment(str(path), jy.trange(at, dur), **kw)
+            seg = jy.VideoSegment(material, jy.trange(at, dur), **kw)
         except TypeError:
             kw.pop("volume", None)
-            seg = jy.VideoSegment(str(path), jy.trange(at, dur), **kw)
+            seg = jy.VideoSegment(material, jy.trange(at, dur), **kw)
         self.script.add_segment(seg, track)
         self.count += 1
+        return seg
 
     def audio(self, path, at_s: float, src_dur_s: float, speed: float = 1.0, volume: float = 1.0,
               track: str = "配音", src_start_s: float = 0.0) -> float:
@@ -243,13 +256,15 @@ class DraftBuilder:
         return dur / SEC
 
     def text(self, text: str, at_s: float, dur_s: float, track: str = "字幕", size: float = 6.0,
-             y: float = -0.72) -> None:
+             y: float = -0.72, intro: str = "", bold: bool = False):
         """字幕：白字、居中、自动换行，放在画面下方（剪映里可以统一改样式）。"""
         jy = self.jy
         self.track("text", track)
         at, dur = self._slot(track, us(at_s), us(dur_s))
         style = None
-        for kw in ({"size": size, "color": (1.0, 1.0, 1.0), "align": 1, "auto_wrapping": True, "max_line_width": 0.82},
+        b = {"bold": True} if bold else {}
+        for kw in ({"size": size, "color": (1.0, 1.0, 1.0), "align": 1, "auto_wrapping": True, "max_line_width": 0.82, **b},
+                   {"size": size, "color": (1.0, 1.0, 1.0), "align": 1, **b},
                    {"size": size, "color": (1.0, 1.0, 1.0), "align": 1}):
             try:
                 style = jy.TextStyle(**kw)
@@ -267,12 +282,64 @@ class DraftBuilder:
             seg = jy.TextSegment(text, jy.trange(at, dur), **args, **extra)
         except TypeError:
             seg = jy.TextSegment(text, jy.trange(at, dur), **args)
+        anim = enum_member(getattr(jy, "TextIntro", None), intro) if intro else None
+        if anim is not None:
+            try:
+                seg.add_animation(anim)
+            except Exception:  # noqa: BLE001 —— 动画加不上就算了，字照样在
+                log.debug("文字入场动画没加上：%s", intro, exc_info=True)
         self.script.add_segment(seg, track)
         self.count += 1
+        return seg
+
+    def scene_effect(self, name: str, at_s: float, dur_s: float, track: str = "特效") -> bool:
+        """整个画面上加一段剪映的“画面特效”（按中文名找；没有这个特效返回 False）。"""
+        jy = self.jy
+        member = enum_member(getattr(jy, "VideoSceneEffectType", None), name)
+        if member is None:
+            return False
+        self.track("effect", track)
+        at, dur = self._slot(track, us(at_s), us(dur_s))
+        self.script.add_effect(member, jy.trange(at, dur), track_name=track)
+        return True
+
+    def filter_all(self, name: str, at_s: float, dur_s: float, track: str = "滤镜") -> bool:
+        """一段时间里加剪映的滤镜（按中文名找；没有返回 False）。"""
+        jy = self.jy
+        member = enum_member(getattr(jy, "FilterType", None), name)
+        if member is None:
+            return False
+        self.track("filter", track)
+        at, dur = self._slot(track, us(at_s), us(dur_s))
+        self.script.add_filter(member, jy.trange(at, dur), track_name=track)
+        return True
 
     def save(self) -> Path:
         self.script.save()
         return self.folder / self.name
+
+
+def enum_member(enum, name: str):
+    """剪映草稿组件里的转场 / 滤镜 / 特效 / 动画是按中文名列出来的：按名字找（找不到返回 None）。"""
+    name = str(name or "").strip()
+    if enum is None or not name:
+        return None
+    members = getattr(enum, "__members__", {}) or {}
+    if name in members:
+        return members[name]
+    for k, v in members.items():
+        if name in k or k in name:
+            return v
+    return None
+
+
+def enum_names(enum, limit: int = 60, seed: str = "") -> list[str]:
+    """某一类（转场、滤镜……）有哪些名字：太多时随便挑 limit 个（每次挑的不一样，成片不会都一个样）。"""
+    import random
+    names = [k for k in (getattr(enum, "__members__", {}) or {}) if k and not k.startswith("_")]
+    if len(names) > limit:
+        names = random.Random(seed or None).sample(names, limit)
+    return names
 
 
 def open_in_jianying(job, name: str, folder: Path) -> bool:

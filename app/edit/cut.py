@@ -225,27 +225,13 @@ def timeline(ranges: list[dict], with_subs: bool = True) -> tuple[list[dict], li
     return clips, [s for s in subs if s["dur"] > 0.04]
 
 
-CUT_STEPS = [("read", "读素材"), ("model", "准备语音识别模型"), ("listen", "听素材里说的话"),
-             ("think", "大模型挑要留的句子"), ("draft", "在剪映里摆好时间线"), ("open", "打开剪映")]
-
-
-def run_cut_job(tools, job) -> None:
-    """“其他功能”里的剪视频任务（主人的命令也走这里）：job.url 是素材在哪，job.opts 里有 how / tighten / subtitles / seconds。
-    分成 6 大步（CUT_STEPS），界面上一步步打勾；每一小步都写清楚在做什么（下载模型下了多少 MB、听到第几分钟了）。"""
+def listen_files(job, files: list[Path], infos: dict, opts: dict, lo: float = 0.15, hi: float = 0.80):
+    """把素材里说的话都听出来（带每个字的时间）：返回 ([(素材, 句子)], 语音识别用不了的原因)。
+    语音组件卡住了直接报错（这个进程里之后加载别的组件也会卡住）；只是用不了就不听，原因放在第二个返回值里。"""
     from ..agent.listen import Listener
     from ..tools.asr import transcribe_words
-    opts = job.opts
-    job.plan(CUT_STEPS)
-    files = resolve_sources(job.url, str(opts.get("material_dir") or ""), tools.out_dir("视频"))
-    drafts = jianying.drafts_dir(opts)
-    tighten = bool(opts.get("tighten")) or bool(re.search(r"口播|精剪|停顿|口误|说错|重复|气口", str(opts.get("how") or "")))
-    seconds = float(opts.get("seconds") or opts.get("cut_seconds") or 0)
-    job.title = files[0].name if len(files) == 1 else f"{files[0].parent.name}（{len(files)} 个视频）"
-    infos, per_file = {}, []
-    for i, f in enumerate(files):
-        job.step(f"读素材 {f.name}（{i + 1}/{len(files)}）", 0.01 + 0.03 * i / len(files), key="read")
-        infos[str(f)] = jianying.probe(f)
     total = sum(v["duration"] for v in infos.values())
+    per_file: list = []
     size = str(opts.get("asr_model") or "base")
     lis = Listener()
     no_asr = ""
@@ -263,8 +249,7 @@ def run_cut_job(tools, job) -> None:
             # 语音识别用不了（下不下来 / 这台电脑加载不了）：不让整件活失败，
             # 先把素材整段放进剪映草稿（和“素材里没人说话”一样），告诉你为什么没按内容剪
             no_asr = str(e)
-            log.warning("剪视频：语音识别用不了，先整段放进草稿：%s", no_asr)
-    lo, hi = 0.15, 0.80
+            log.warning("剪视频：语音识别用不了（这次不按说的话剪）：%s", no_asr)
     done_s = 0.0
     for i, f in enumerate(files):
         dur = infos[str(f)]["duration"] or 0.0
@@ -282,6 +267,29 @@ def run_cut_job(tools, job) -> None:
                                        on_stage=lambda text, b=base, t=tag: job.step(f"{text}{t}", b, key="listen"))
         per_file.append((f, segs))
         done_s += dur
+    return per_file, no_asr
+
+
+CUT_STEPS = [("read", "读素材"), ("model", "准备语音识别模型"), ("listen", "听素材里说的话"),
+             ("think", "大模型挑要留的句子"), ("draft", "在剪映里摆好时间线"), ("open", "打开剪映")]
+
+
+def run_cut_job(tools, job) -> None:
+    """“其他功能”里的剪视频任务（主人的命令也走这里）：job.url 是素材在哪，job.opts 里有 how / tighten / subtitles / seconds。
+    分成 6 大步（CUT_STEPS），界面上一步步打勾；每一小步都写清楚在做什么（下载模型下了多少 MB、听到第几分钟了）。"""
+    opts = job.opts
+    job.plan(CUT_STEPS)
+    files = resolve_sources(job.url, str(opts.get("material_dir") or ""), tools.out_dir("视频"))
+    drafts = jianying.drafts_dir(opts)
+    tighten = bool(opts.get("tighten")) or bool(re.search(r"口播|精剪|停顿|口误|说错|重复|气口", str(opts.get("how") or "")))
+    seconds = float(opts.get("seconds") or opts.get("cut_seconds") or 0)
+    job.title = files[0].name if len(files) == 1 else f"{files[0].parent.name}（{len(files)} 个视频）"
+    infos = {}
+    for i, f in enumerate(files):
+        job.step(f"读素材 {f.name}（{i + 1}/{len(files)}）", 0.01 + 0.03 * i / len(files), key="read")
+        infos[str(f)] = jianying.probe(f)
+    total = sum(v["duration"] for v in infos.values())
+    per_file, no_asr = listen_files(job, files, infos, opts)
     sents = sentence_list(per_file)
     durations = {k: v["duration"] for k, v in infos.items()}
     title, note = "", ""
