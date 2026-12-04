@@ -297,9 +297,15 @@ def run_cut_job(tools, job) -> None:
             if not tighten:
                 raise JianyingError("没有可用的大模型，想不了怎么剪")
         else:
-            r = agent.brain.router.call("write", "你是一个很会剪短视频的剪辑师，只按要求输出 JSON。",
-                                        plan_prompt(sents, str(opts.get("how") or ""), tighten, seconds, total, files),
-                                        max_tokens=1500, temperature=0.2)
+            from ..llm.client import LLMError
+            from ..llm.router import BudgetExceeded
+            try:
+                r = agent.brain.router.call("write", "你是一个很会剪短视频的剪辑师，只按要求输出 JSON。",
+                                            plan_prompt(sents, str(opts.get("how") or ""), tighten, seconds, total,
+                                                        files),
+                                            max_tokens=1500, temperature=0.2)
+            except (LLMError, BudgetExceeded) as e:
+                raise JianyingError(f"大模型这次没用上：{e}") from e
             plan = parse_plan(r.text, len(sents))           # 花费 router 自己记了
             if not plan["keep"]:
                 raise JianyingError("大模型没给出要留哪些句子，这次没剪成（换个说法再试一次）")

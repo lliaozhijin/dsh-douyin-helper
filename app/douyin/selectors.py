@@ -13,7 +13,7 @@ from ..paths import SELECTORS_FILE
 
 log = logging.getLogger(__name__)
 
-SELECTORS_VERSION = 29  # 改了默认定位就加 1，旧的 selectors.json 会自动备份并更新
+SELECTORS_VERSION = 30  # 改了默认定位就加 1，旧的 selectors.json 会自动备份并更新
 
 DEFAULT_SELECTORS: dict = {
     "_说明": "抖音网页改版后，如果某个动作失效，修改这里对应的定位即可。修改后重启软件生效。",
@@ -63,6 +63,8 @@ DEFAULT_SELECTORS: dict = {
 
     # 评论区
     "comment_list": ["[data-e2e='comment-list']"],
+    # 从通知 / 搜索点开的视频弹窗（后面还压着原来的页面，那上面也有评论区：评论只在弹窗里找）
+    "video_modal": ["[data-e2e='modal-video-container']"],
     # 广告视频：作者名后面的“广告”小标签（一个 30×16 的图标），播放器里还有一句“广告视频不支持倍速功能”
     "ad_marker": ["[data-e2e='feed-active-video'] .xgTips:has-text('广告视频')",
                   "[data-e2e='feed-active-video'] .account .video-create-time + svg[width='30'][height='16']"],
@@ -213,7 +215,7 @@ DEFAULT_SELECTORS: dict = {
     # 消息里的引用块（引用了别人的一句话 / 一张图 / 一个视频卡片）
     # 2026-11-22 实测：引用块是 MessageBoxRefContainerrefTextContainer（引用的是视频卡片时里面是 MessageItemShareAwemerefContainer）
     "dm_quote_block": ["[class*='refTextContainer']", "[class*='quote' i]", "[class*='refer' i]",
-                       "[class*='Reply' i]:not([class*='btn' i])"],
+                       "[class*='Reply' i]:not([class*='btn' i]):not([class*='EmojiReply' i])"],
 
     # 编辑资料（2026-11 实测：入口是主页名字旁边的铅笔图标；简介是富文本编辑器，不是 textarea）
     "edit_profile_button": ["[data-e2e='user-info'] h1 ~ span[role='img']",

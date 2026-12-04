@@ -853,13 +853,35 @@ class DouyinBrowser:
             cancel.sleep(1)
         return None
 
+    # 评论区的这几样东西只在“看得见的那个视频”里找（见 comment_base）
+    COMMENT_KEYS = frozenset({"comment_item", "comment_list"})
+
+    def comment_scope_css(self) -> str:
+        """从通知 / 搜索点开的视频是一个弹窗，后面还压着原来的视频页，那页上也有一份评论区（12-03 实测：
+        后面那份 43 条、弹窗里 16 条）。以前“评论区最前面那条”拿到的是后面那份的第一条，去点它的“展开回复”，
+        被弹窗里的视频挡住，对方那条回复明明就在弹窗里也认成“没找到”。
+        弹窗开着、里面有评论区：返回弹窗（里正在放的那个视频）的选择器；没有弹窗返回空字符串（整页找）。"""
+        page = self.page
+        if page is None:
+            return ""
+        try:
+            css = page.evaluate(COMMENT_SCOPE_JS, as_list(self.sel.get("video_modal")))
+        except Exception:  # noqa: BLE001
+            return ""
+        return css if isinstance(css, str) else ""
+
+    def comment_base(self):
+        """找评论时从哪儿找：有弹窗就是弹窗，否则整页。"""
+        css = self.comment_scope_css()
+        return self.page.locator(css).first if css else self.page
+
     def find(self, key: str, timeout: int = 4000, root=None):
         """按 selectors.json 里的候选依次查找，返回第一个可见的元素；找不到返回 None。
 
         同一个选择器在页面上可能有好几份：2026-11-20 实测，图文作品的详情页上评论区有两份一模一样的，
         排在前面的那份藏着，右边“评论(1007)”下面看得见的是第二份。以前只看第一份、等它变可见，
         评论区明明开着也认成“没打开”。现在在所有匹配的元素里挑第一个看得见的。"""
-        base = root or self.page
+        base = root or (self.comment_base() if key in self.COMMENT_KEYS else self.page)
         for s in as_list(self.sel.get(key)):
             cancel.checkpoint()
             try:
@@ -980,7 +1002,7 @@ class DouyinBrowser:
     def find_all(self, key: str, root=None) -> list:
         """所有匹配的元素。页面上有藏着的重复一份时（见 find），只要看得见的那些；都看不见就照旧全给。"""
         cancel.checkpoint()
-        base = root or self.page
+        base = root or (self.comment_base() if key in self.COMMENT_KEYS else self.page)
         for s in as_list(self.sel.get(key)):
             try:
                 loc = base.locator(s)
@@ -1179,6 +1201,24 @@ def _iter_users(obj, depth: int = 0):
 
 
 # 每个元素是不是看得见（和 Playwright 的“visible”一样：有大小、不是 visibility:hidden）
+# 页面上有视频弹窗（从通知 / 搜索点开的）、里面有评论区：返回它的选择器（里面正在放的那个视频优先）
+COMMENT_SCOPE_JS = r"""
+(sels) => {
+  const has = (n) => n && n.querySelector("[data-e2e='comment-list'], [data-e2e='comment-item']");
+  for (const s of sels || []) {
+    let list;
+    try { list = document.querySelectorAll(s); } catch (e) { continue; }
+    for (const m of list) {
+      if (!m.getClientRects().length) continue;
+      const act = "[data-e2e='feed-active-video']";
+      if (has(m.querySelector(act)) && document.querySelectorAll(s + " " + act).length === 1) return s + " " + act;
+      if (has(m) && list.length === 1) return s;
+    }
+  }
+  return "";
+}
+"""
+
 VISIBLE_FLAGS_JS = """(els) => els.map((e) => {
   const r = e.getBoundingClientRect();
   if (!(r.width > 0 && r.height > 0)) return false;

@@ -1792,7 +1792,7 @@ class NoticeAndThreadSearchTests(unittest.TestCase):
         ib._load_more_comments = mock.Mock()
         ib.b.find_all.return_value = [0] * 20
         ib.feed.cid_selector.return_value = "#comment_77"
-        loc = ib.b.page.locator.return_value.last
+        loc = ib.b.comment_base.return_value.locator.return_value.last      # 有视频弹窗时只在弹窗里找
         loc.count.return_value = 1
         self.assertIs(ib._search_threads({"user": "u", "text": "t", "cid": "77"}), loc)
 
@@ -1803,11 +1803,12 @@ class NoticeAndThreadSearchTests(unittest.TestCase):
         ib.b.sel = {"comment_item": ["[data-e2e='comment-item']"],
                     "comment_expand": ["button.comment-reply-expand-btn", "button:has-text('条回复')"]}
         ib.b.page.evaluate.return_value = [{"key": "3", "label": "展开2条回复"}, {"bad": 1}]
+        ib.b.comment_scope_css.return_value = ""
         got = ib._thread_candidates()
         self.assertEqual([lbl for _, lbl in got], ["展开2条回复"])
         js, args = ib.b.page.evaluate.call_args.args
         self.assertIs(js, inbox_mod.THREADS_JS)
-        self.assertEqual(args, ["[data-e2e='comment-item']", ["button.comment-reply-expand-btn"]])   # 只给脚本普通 CSS
+        self.assertEqual(args, ["[data-e2e='comment-item']", ["button.comment-reply-expand-btn"], ""])  # 只给脚本普通 CSS
         ib.b.page.locator.assert_called_with("[data-aiw-thread='3']")
         ib.b.page.evaluate.return_value = None
         self.assertEqual(ib._thread_candidates(), [])

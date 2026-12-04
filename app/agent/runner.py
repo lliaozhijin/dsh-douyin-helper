@@ -209,6 +209,7 @@ class Agent(threading.Thread):
             except queue.Empty:
                 pass
             if self._want_run and not self._shutdown:
+                b0 = self.browser
                 try:
                     with self._focus_guard():
                         self._tick()
@@ -221,6 +222,12 @@ class Agent(threading.Thread):
                     self._set("budget_done", "今日模型花费已到上限，明天自动继续")
                     self._sleep(60)
                 except Exception as e:  # noqa: BLE001 —— 后台线程不能因为单次失败退出
+                    if self._browser_gone(b0):
+                        # 浏览器窗口被关掉了 / 中途换了一个新的浏览器：手里拿着的还是旧的（12-03 的
+                        # “'NoneType' object has no attribute 'keyboard'”）。不算出错，下一轮重新打开接着刷
+                        log.warning("这一轮做到一半浏览器被关掉了（%s），下一轮重新打开接着刷", str(e)[:80])
+                        self._sleep(3)
+                        continue
                     self._fails += 1
                     log.exception("运行出错")
                     bus.emit("oops", "呜……刚才出错了，我再试试")
@@ -295,6 +302,17 @@ class Agent(threading.Thread):
             if not self._want_run or self._shutdown or cancel.requested():
                 return False
         return not self._shutdown
+
+    def _browser_gone(self, b0) -> bool:
+        """这一轮做到一半浏览器没了：开始时用的那个被关掉了 / 换成了新的，或者现在这个也关了。"""
+        def dead(b) -> bool:
+            try:
+                return b.page is None or not b.alive()
+            except Exception:  # noqa: BLE001
+                return True
+        if b0 is not None and (b0 is not self.browser or dead(b0)):
+            return True
+        return self.browser is not None and dead(self.browser)
 
     def _ensure_browser(self) -> DouyinBrowser:
         if self.browser is None or not self.browser.alive(fix=True):

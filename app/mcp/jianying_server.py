@@ -129,6 +129,17 @@ class PolledPipe:
             yield buf
 
 
+class ModelOnly:
+    """剪映服务里没有“她”（不刷视频、不聊天），只要能用大模型：挑要留的句子、改写 / 整理文案。
+    以前这里什么都没给，剪映那件活走到“大模型挑要留的句子”就报“没有可用的大模型”（12-04），
+    不管软件里配没配模型。用的是同一个数据目录里的“模型与 API Key”设置，插件版没配就用 DeepSeek Harness 的 Key。"""
+
+    def __init__(self, db):
+        from types import SimpleNamespace
+        from ..llm.router import Router
+        self.brain = SimpleNamespace(router=Router(db))
+
+
 class Server:
     def __init__(self, inp=None, out=None, jobs=None, db=None):
         self.inp = inp or PolledPipe(sys.stdin.buffer)
@@ -220,7 +231,7 @@ class Server:
     def jobs(self):
         if self._jobs is None:
             from ..tools.jobs import ToolJobs
-            self._jobs = ToolJobs(self.db())
+            self._jobs = ToolJobs(self.db(), ModelOnly(self.db()))
             self._jobs.via_mcp = False                       # 在这里直接做（不再转给 MCP）
         return self._jobs
 

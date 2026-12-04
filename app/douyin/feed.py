@@ -518,7 +518,7 @@ class Feed:
     def _locate_comment(self, c: dict):
         """在打开的评论区里重新找到这条评论（优先按评论 id，没有 id 按内容）。"""
         item_sel = as_list(self.b.sel.get("comment_item"))[0]
-        page = self.b.page
+        page = self.b.comment_base()                     # 有视频弹窗时只在弹窗里找
         if c["cid"].isdigit():
             loc = page.locator(self.cid_selector(c["cid"])).last
         else:

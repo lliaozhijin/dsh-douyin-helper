@@ -942,6 +942,144 @@ class McpStdinPollingTests(unittest.TestCase):
         self.assertEqual(jy.scripts, [])                                    # 没有接着去生成草稿（那一步会跟着卡死）
 
 
+class JianyingModelTests(unittest.TestCase):
+    """12-04：剪映服务里从来没给过大模型，走到“大模型挑要留的句子”就报“没有可用的大模型”，不管软件里配没配。"""
+
+    def _cut(self, db, chat):
+        from app.edit import cut
+        from app.mcp.jianying_server import ModelOnly
+        from app.tools.jobs import Job
+        from tests.test_features_v11 import _words, fake_jy
+        src = Path(tempfile_dir()) / "口播.mp4"
+        src.write_bytes(b"x")
+        jy, patch = fake_jy()
+        segs = [{"start": 0.5, "end": 2.0, "text": "今天说三件事", "words": _words("今天说三件事", 0.5)}]
+        tools = mock.Mock()
+        tools.out_dir.return_value = Path(tempfile_dir())
+        tools.agent = ModelOnly(db)
+        job = Job("cut", str(src), {"jy_drafts": tempfile_dir(), "how": "口播精剪"})
+        with patch, mock.patch("app.edit.jianying.probe", return_value={"duration": 6.0, "width": 1080,
+                                                                          "height": 1920, "audio": True}), \
+                mock.patch("app.agent.listen.Listener.prepare", return_value="MODEL"), \
+                mock.patch("app.tools.asr.transcribe_words", return_value=(segs, 6.0)), \
+                mock.patch("app.llm.router.chat", chat):
+            cut.run_cut_job(tools, job)
+        return jy, job
+
+    def test_the_server_gives_its_jobs_a_model(self):
+        from app.llm.router import Router
+        from app.mcp import jianying_server as S
+        db = make_db()
+        jobs = S.Server(out=io.BytesIO(), db=db).jobs()
+        self.assertIsInstance(jobs.agent.brain.router, Router)
+        self.assertIs(jobs.agent.brain.router.db, db)
+
+    def test_cut_uses_the_model_set_in_the_app(self):
+        from app.llm.client import LLMResult
+        db = make_db()
+        db.set_json("tasks", {"write": {"provider": "deepseek", "model": "deepseek-flash"}})
+        chat = mock.Mock(return_value=LLMResult('{"keep": [1], "title": "三件事", "note": ""}'))
+        jy, job = self._cut(db, chat)
+        self.assertEqual(chat.call_args.args[0]["id"], "deepseek")
+        self.assertEqual(chat.call_args.args[1], "deepseek-flash")
+        self.assertTrue(jy.scripts[0].name.startswith("她剪的 三件事"))
+
+    def test_no_model_assigned_says_so(self):
+        from app.edit.jianying import JianyingError
+        db = make_db()
+        with mock.patch("app.llm.dshkey.get", return_value=""), self.assertRaises(JianyingError) as cm:
+            self._cut(db, mock.Mock())
+        self.assertIn("大模型这次没用上", str(cm.exception))
+        self.assertIn("分配模型", str(cm.exception))
+
+
+class CommentScopeTests(unittest.TestCase):
+    """12-03：从通知点开的视频是弹窗，后面压着的页面上还有一份评论区，以前拿错了那份。"""
+
+    def _browser(self, scope_css):
+        from app.douyin.browser import DouyinBrowser
+        b = DouyinBrowser.__new__(DouyinBrowser)
+        b.sel = {"comment_item": ["[data-e2e='comment-item']"], "video_modal": ["[data-e2e='modal-video-container']"],
+                 "notice_entry": ["#n"]}
+        b.page = mock.Mock()
+        b.page.evaluate.return_value = scope_css
+        return b
+
+    def test_comment_lookups_stay_inside_the_video_popup(self):
+        css = "[data-e2e='modal-video-container'] [data-e2e='feed-active-video']"
+        b = self._browser(css)
+        self.assertIs(b.comment_base(), b.page.locator.return_value.first)
+        b.page.locator.assert_called_with(css)
+        b.page.locator.reset_mock()
+        b.find_all("comment_item")
+        b.page.locator.return_value.first.locator.assert_called_with("[data-e2e='comment-item']")
+
+    def test_whole_page_when_there_is_no_popup(self):
+        b = self._browser("")
+        self.assertIs(b.comment_base(), b.page)
+        b.page.evaluate.reset_mock()
+        b.find_all("notice_entry")                                  # 别的东西不受影响，也不去看弹窗
+        b.page.evaluate.assert_not_called()
+
+    def test_threads_script_is_told_the_scope(self):
+        from app.douyin import inbox as I
+        self.assertIn("scopeSel", I.THREADS_JS)
+        self.assertIn("document.querySelector(scopeSel)", I.THREADS_JS)
+
+    def test_waits_for_the_reply_by_id(self):
+        from app.douyin.inbox import Inbox
+        ib = Inbox.__new__(Inbox)
+        ib.b = mock.Mock()
+        ib.feed = mock.Mock()
+        ib.feed.cid_selector.return_value = "X"
+        loc = ib.b.comment_base.return_value.locator.return_value.last
+        loc.count.side_effect = [0, 0, 1]
+        with mock.patch("app.douyin.inbox.cancel.sleep"):
+            self.assertIs(ib._wait_cid("7715027814277776128", 5), loc)
+        loc.count.side_effect = None
+        loc.count.return_value = 0
+        with mock.patch("app.douyin.inbox.cancel.sleep"), mock.patch("app.douyin.inbox.time.monotonic",
+                                                                     side_effect=[0, 1, 2, 9, 9]):
+            self.assertIsNone(ib._wait_cid("1", 5))
+
+
+class EmojiReactionIsNotAQuoteTests(unittest.TestCase):
+    def test_reaction_panel_is_not_a_quote(self):
+        from app.douyin import inbox as I
+        from app.douyin.selectors import DEFAULT_SELECTORS
+        for js in (I.QUOTE_FIND_JS, I.QUOTE_MEDIA_JS):
+            self.assertIn("emojiReply", js)
+        self.assertIn(":not([class*='EmojiReply' i])", DEFAULT_SELECTORS["dm_quote_block"][-1])
+
+
+class BrowserClosedMidwayTests(unittest.TestCase):
+    """12-03：浏览器窗口中途被关 / 换了新的，手里拿着的还是旧的：'NoneType' object has no attribute 'keyboard'。"""
+
+    def _agent(self):
+        from app.agent.runner import Agent
+        return Agent.__new__(Agent)
+
+    def test_gone_when_the_browser_was_replaced_or_closed(self):
+        a = self._agent()
+        old, new = mock.Mock(), mock.Mock()
+        new.alive.return_value = True
+        a.browser = new
+        self.assertTrue(a._browser_gone(old))
+        old.page = None
+        a.browser = old
+        self.assertTrue(a._browser_gone(old))
+
+    def test_a_real_error_with_a_live_browser_still_counts(self):
+        a = self._agent()
+        b = mock.Mock()
+        b.alive.return_value = True
+        a.browser = b
+        self.assertFalse(a._browser_gone(b))
+        self.assertFalse(a._browser_gone(None))
+        b.alive.return_value = False
+        self.assertTrue(a._browser_gone(None))                       # 这一轮里新开的那个也关了
+
+
 def tempfile_dir() -> str:
     import tempfile
     return tempfile.mkdtemp()

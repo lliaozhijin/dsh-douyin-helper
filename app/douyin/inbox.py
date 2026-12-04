@@ -84,11 +84,14 @@ THREAD_ROWS_JS = r"""
 
 # 评论区里还没看过、下面有“展开 N 条回复”的评论：给它们编上号（data-aiw-thread），返回 [{key 编号, label 按钮上的字}]。
 # 看过的评论记上 data-aiw-seen，下次不再看。参数：评论的选择器、展开按钮的选择器（只要普通 CSS 的）。
+NOTICE_CID_WAIT_S = 8.0     # 从通知点进去以后，按评论 id 等对方那条回复加载出来的时间
+
 THREADS_JS = r"""
-([itemSel, expandSels]) => {
+([itemSel, expandSels, scopeSel]) => {
   const out = [];
   window.__aiwThread = window.__aiwThread || 0;
-  const all = [...document.querySelectorAll(itemSel)];
+  const scope = (scopeSel && document.querySelector(scopeSel)) || document;   // 有视频弹窗：只看弹窗里的评论
+  const all = [...scope.querySelectorAll(itemSel)];
   const shown = all.filter((r) => r.getClientRects().length > 0);   // 评论区藏着的那一份不看
   for (const row of (shown.length ? shown : all)) {
     if (row.hasAttribute('data-aiw-seen')) continue;
@@ -259,7 +262,7 @@ QUOTE_FIND_JS = r"""
 (el) => {
   const cls = (n) => { const c = n.className; return (c && c.baseVal !== undefined) ? c.baseVal : String(c || ""); };
   const isQ = (n) => { const c = cls(n); return /(quote|refer)/i.test(c) || /(refText|refPreview|RefText|RefPreview)/.test(c)
-                                             || (/reply/i.test(c) && !/(btn|button|icon|input|count)/i.test(c)); };
+                                             || (/reply/i.test(c) && !/(btn|button|icon|input|count|emojiReply|reaction)/i.test(c)); };
   let root = el;
   for (let i = 0; i < 2 && root.parentElement; i++) {
     const p = root.parentElement;
@@ -276,12 +279,13 @@ QUOTE_FIND_JS = r"""
 QUOTE_TEXT = re.compile(r"^\s*(?:引用|回复)\s*(?:@?([^:：\s]{1,24})\s*[:：])?\s*(.{1,200})$")
 
 # 引用块里除了字，还可能是一张表情包 / 图片，或者一张视频卡片（引用了之前分享的视频）。
+# 消息下面别人点的“表情回应”（ContentBottomEmojiReply…，一个 ❤ 加上点的人的名字）不是引用：12-03 被当成了“引用了一张图片”
 # 返回第一个引用块的 {text, img（图片地址）, card（像不像视频卡片）, vid（网页数据里读到的视频 id）}；没有引用块返回 null。
 QUOTE_MEDIA_JS = r"""
 (el) => {
   const cls = (n) => { const c = n.className; return (c && c.baseVal !== undefined) ? c.baseVal : String(c || ""); };
   const isQ = (n) => { const c = cls(n); return /(quote|refer)/i.test(c) || /(refText|refPreview|RefText|RefPreview)/.test(c)
-                                             || (/reply/i.test(c) && !/(btn|button|icon|input|count)/i.test(c)); };
+                                             || (/reply/i.test(c) && !/(btn|button|icon|input|count|emojiReply|reaction)/i.test(c)); };
   let root = el;
   for (let i = 0; i < 2 && root.parentElement; i++) {
     const p = root.parentElement;
@@ -715,11 +719,20 @@ class Inbox:
             return True
         entry = self.b.find("notice_entry", timeout=4000)
         if entry is None:
-            log.warning("没找到“通知”入口")
+            log.warning("没找到“通知”入口（当前页面：%s）", self._here())
+            self._dump_once("notice_entry_missing", "没找到“通知”入口")
             return False
         ok = self.b.click_open(entry, "通知", lambda t: self.b.find("notice_panel", timeout=t) is not None)
         self.b.check_captcha()
+        if not ok:
+            self._dump_once("notice_panel_not_open", f"点了“通知”但面板没出来（当前页面：{self._here()}）")
         return ok
+
+    def _here(self) -> str:
+        try:
+            return str(self.b.page.url or "")[:100]
+        except Exception:  # noqa: BLE001
+            return "（读不到）"
 
     def _mouse_away(self) -> None:
         """把鼠标挪到页面左边的空白处。“通知”是鼠标停在上面就弹出来的面板：鼠标不挪开它会一直开着，
@@ -1116,11 +1129,16 @@ class Inbox:
             if self.feed.open_comments():
                 self.b.pause(0.8, 1.5)
                 target = self._find_comment(item, deep=False)
+                if target is None and item.get("cid"):
+                    # 那一串回复是后加载的（12-03：对方的回复其实在，只是晚了几秒才出来）：按评论 id 再等一会儿
+                    target = self._wait_cid(item["cid"], NOTICE_CID_WAIT_S)
                 if target is None:
                     # 抖音把这条回复所在的那一串放在最前面，有时回复是折叠着的：展开最前面那串再找
                     top = self.b.find("comment_item", timeout=1500)
                     if top is not None:
                         target = self._expand_until(top, item, max_clicks=4)
+                if target is None and item.get("cid"):
+                    target = self._wait_cid(item["cid"], 2.0)
             log.info("从通知点进去找 %s 的评论：%s（%s），%s", who, how, str(self.b.page.url)[:90],
                      "找到了" if target is not None else "评论区最前面没有这条评论")
             if target is None:
@@ -1182,11 +1200,26 @@ class Inbox:
             self.b.check_captcha()
         return None
 
+    def _wait_cid(self, cid: str, seconds: float):
+        """在评论区（有视频弹窗就是弹窗里的）等评论 id 是 cid 的那条出现，最多等 seconds 秒。"""
+        end = time.monotonic() + seconds
+        while True:
+            try:
+                loc = self.b.comment_base().locator(self.feed.cid_selector(cid)).last
+                if loc.count() > 0:
+                    loc.scroll_into_view_if_needed(timeout=2000)
+                    return loc
+            except Exception:  # noqa: BLE001
+                pass
+            if time.monotonic() >= end:
+                return None
+            cancel.sleep(0.5)
+
     def _root_by_cid(self, cid: str):
         """评论区里 id 是 cid 的那条（顶层）评论；没加载出来就往下翻着找。"""
         last_n, stale = -1, 0
         for _ in range(int(self.b.sel.get("comment_search_rounds") or 40)):
-            loc = self.b.page.locator(self.feed.cid_selector(cid)).first
+            loc = self.b.comment_base().locator(self.feed.cid_selector(cid)).first
             try:
                 if loc.count() > 0:
                     loc.scroll_into_view_if_needed(timeout=2000)
@@ -1280,7 +1313,7 @@ class Inbox:
         item_sel = as_list(self.b.sel.get("comment_item"))[0]
         css = [x for x in as_list(self.b.sel.get("comment_expand")) if ":has-text" not in x and ":text" not in x]
         try:
-            rows = self.b.page.evaluate(THREADS_JS, [item_sel, css])
+            rows = self.b.page.evaluate(THREADS_JS, [item_sel, css, self.b.comment_scope_css()])
         except Exception:  # noqa: BLE001
             rows = None
         if not isinstance(rows, list):
@@ -1332,7 +1365,7 @@ class Inbox:
             if item.get("cid"):
                 # 新加载出来的评论里直接就有这条（按评论 id 认，很快）
                 try:
-                    loc = self.b.page.locator(self.feed.cid_selector(item["cid"])).last
+                    loc = self.b.comment_base().locator(self.feed.cid_selector(item["cid"])).last
                     if loc.count() > 0:
                         loc.scroll_into_view_if_needed(timeout=2000)
                         return loc
@@ -1442,10 +1475,13 @@ class Inbox:
             return True
         entry = self.b.find("dm_entry", timeout=4000)
         if entry is None:
-            log.warning("没找到“私信”入口")
+            log.warning("没找到“私信”入口（当前页面：%s）", self._here())
+            self._dump_once("dm_entry_missing", "没找到“私信”入口")
             return False
         ok = self.b.click_open(entry, "私信入口", lambda t: self.b.find("dm_panel", timeout=t) is not None)
         self.b.check_captcha()
+        if not ok:
+            self._dump_once("dm_panel_not_open", f"点了“私信”但面板没出来（当前页面：{self._here()}）")
         return ok
 
     def dm_badge(self) -> bool:
