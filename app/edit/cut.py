@@ -257,7 +257,10 @@ def run_cut_job(tools, job) -> None:
         except RuntimeError as e:
             if job.stop.is_set() or str(e) == "取消了":
                 raise
-            # 语音识别用不了（下不下来 / 这台电脑加载不了 / 加载卡住了）：不让整件活失败，
+            if getattr(lis, "stuck", False):
+                # 卡在加载组件里：这个进程里再加载别的组件（生成草稿要用的）也会卡住，不能接着做，马上如实报错
+                raise JianyingError(f"这次没剪成：{e}") from e
+            # 语音识别用不了（下不下来 / 这台电脑加载不了）：不让整件活失败，
             # 先把素材整段放进剪映草稿（和“素材里没人说话”一样），告诉你为什么没按内容剪
             no_asr = str(e)
             log.warning("剪视频：语音识别用不了，先整段放进草稿：%s", no_asr)

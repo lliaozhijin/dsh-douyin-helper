@@ -785,6 +785,7 @@ class JianyingVoiceStuckTests(unittest.TestCase):
                 lis.prepare("base", lambda t, f: None)
         self.assertLess(time.time() - t0, 6)
         self.assertIn("卡住了", str(cm.exception))
+        self.assertTrue(lis.stuck)
 
     def test_cut_job_still_finishes_when_speech_recognition_is_unavailable(self):
         from app.edit import cut
@@ -857,6 +858,88 @@ class JianyingVoiceStuckTests(unittest.TestCase):
         stop.set()
         self.assertIn("语音组件", str(cm.exception))
         self.assertIn("重启", str(cm.exception))
+
+
+class McpStdinPollingTests(unittest.TestCase):
+    """12-03：剪映服务主线程一直挂着一个“读标准输入”，干活的线程加载组件时问一下标准输入的类型就卡死了。"""
+
+    def test_plain_streams_are_read_line_by_line(self):
+        from app.mcp.jianying_server import PolledPipe
+        lines = list(PolledPipe(io.BytesIO(b'{"a":1}\n{"b":2}\n')))
+        self.assertEqual(lines, [b'{"a":1}\n', b'{"b":2}\n'])
+
+    def test_on_a_pipe_it_only_reads_what_is_already_there(self):
+        import fcntl
+        import termios
+        from ctypes import wintypes
+        from app.mcp import jianying_server as S
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        reads, peeks = [], [0]
+
+        class K32:
+            def PeekNamedPipe(self, h, buf, size, read, avail, left):     # noqa: N802
+                peeks[0] += 1
+                n = bytearray(4)
+                fcntl.ioctl(r, termios.FIONREAD, n)
+                left_n = int.from_bytes(n, "little")
+                if left_n == 0 and closed.is_set():
+                    return 0                                               # 管道断了
+                avail._obj.value = left_n
+                return 1
+
+        closed = threading.Event()
+        pp = S.PolledPipe(io.BytesIO())
+        pp.handle, pp.fd, pp._k32 = 1, r, K32()
+        real_read = os.read
+
+        def spy_read(fd, n):
+            reads.append(n)
+            return real_read(fd, n)
+
+        def feed():
+            time.sleep(0.2)
+            os.write(w, b'{"jsonrpc":"2.0","id":1,')
+            time.sleep(0.2)
+            os.write(w, b'"method":"ping"}\n{"x":2}\n')
+            time.sleep(0.2)
+            closed.set()
+            os.close(w)
+
+        threading.Thread(target=feed, daemon=True).start()
+        with mock.patch.object(S.os, "read", side_effect=spy_read), mock.patch.object(S, "POLL_S", 0.02):
+            got = list(pp)
+        self.assertEqual(got, [b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n', b'{"x":2}\n'])
+        self.assertGreater(peeks[0], 5)                                     # 没数据时只是看一眼，不挂着读
+        self.assertTrue(all(n > 0 for n in reads))                          # 每次只读管道里已有的字节
+
+    def test_server_uses_the_polled_reader_by_default(self):
+        from app.mcp import jianying_server as S
+        self.assertIsInstance(S.Server(out=io.BytesIO(), db=make_db()).inp, S.PolledPipe)
+
+    def test_a_stuck_voice_load_stops_the_cut_job_instead_of_hanging_later(self):
+        from app.edit import cut
+        from app.edit.jianying import JianyingError
+        from app.tools.jobs import Job
+        from tests.test_features_v11 import fake_jy
+        src = Path(tempfile_dir()) / "口播.mp4"
+        src.write_bytes(b"x")
+        jy, patch = fake_jy()
+        tools = mock.Mock()
+        tools.out_dir.return_value = Path(tempfile_dir())
+        job = Job("cut", str(src), {"jy_drafts": tempfile_dir()})
+
+        def stuck(self, *a, **k):
+            self.stuck = True
+            raise RuntimeError("语音组件加载了 6 分钟还没好，卡住了")
+
+        with patch, mock.patch("app.edit.jianying.probe", return_value={"duration": 9.0, "width": 1, "height": 1,
+                                                                          "audio": True}), \
+                mock.patch("app.agent.listen.Listener.prepare", stuck):
+            with self.assertRaises(JianyingError) as cm:
+                cut.run_cut_job(tools, job)
+        self.assertIn("卡住了", str(cm.exception))
+        self.assertEqual(jy.scripts, [])                                    # 没有接着去生成草稿（那一步会跟着卡死）
 
 
 def tempfile_dir() -> str:

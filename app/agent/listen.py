@@ -447,6 +447,8 @@ class Listener:
         say("语音识别模型准备好了", 1.0)
         return model
 
+    stuck = False                   # 加载语音组件卡住了（见 _load_guarded）：这个进程别再往下做了
+
     def _load_guarded(self, size: str, cancelled=lambda: False):
         """加载模型（含先在小进程里试一下），但最多等这么久：卡住了就报清楚原因，不再一直等下去。
         卡住的那个线程停不下来，留在后台（之后加载好了也照样能用）。"""
@@ -471,8 +473,11 @@ class Listener:
             if cancelled():
                 raise RuntimeError("取消了")
             if time.time() > end:
-                self._broken = (f"语音组件加载了 {limit // 60} 分钟还没好，像是卡住了（这次先不用语音识别）。"
-                                "重启一下 DeepSeek（或软件）再试；还不行就把 logs 里的 app.log 和 mcp-jianying.log 发给开发者")
+                # 卡在加载组件里的线程停不下来，而且很可能正拿着系统的“加载 DLL”的锁：这个进程之后再加载什么都会跟着卡住
+                # （12-03：语音这里卡住以后，接着在“在剪映里摆好时间线”又卡了 30 分钟）。记下来，调用的地方别再往下做了
+                self.stuck = True
+                self._broken = (f"语音组件加载了 {limit // 60} 分钟还没好，卡住了。再做一次就行（每次都是新开的剪映服务）；"
+                                "还是这样就把 logs 里的 app.log 和 mcp-jianying.log 发给开发者")
                 log.warning("听不了素材里的声音：%s", self._broken)
                 return None
         if "error" in box:

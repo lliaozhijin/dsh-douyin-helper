@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -65,9 +66,72 @@ OPT_KEYS = ("mode", "voice", "speed", "volume", "rewrite", "how", "text", "secon
             "filter", "original_audio", "export")
 
 
+POLL_S = 0.05            # 标准输入里没东西时，隔多久再看一眼
+
+
+class PolledPipe:
+    """按行读标准输入，但不让一次“读”一直挂在那儿等（Windows，标准输入是管道时）。
+
+    2026-12-01～12-03 剪映出成片三次卡死（先是卡在“检查语音组件”，加了保险以后又卡在“在剪映里摆好时间线”），
+    原因是 Windows 的一条老规矩：同步打开的管道同一时间只能有一个操作。以前主线程一直 ReadFile 等下一条消息，
+    这时干活的线程去加载带 C++ 运行库的组件（语音识别的 ctranslate2、生成草稿要用的 MediaInfo……），
+    组件初始化时要问一下标准输入是什么类型（GetFileType），这一问就得排在那个没完没了的 ReadFile 后面——
+    而软件要等这件活做完才会再发消息过来，两边互相等，永远卡住（微软知识库 KB2009703 讲的就是这个）。
+    更糟的是卡住的地方正在“加载 DLL”，拿着系统的加载锁，之后这个进程里谁再加载组件都会跟着卡死。
+    现在：先用 PeekNamedPipe 看管道里有没有数据，有了再读（读多少有多少，马上返回），平时没有任何操作挂在管道上。
+    不是管道（控制台、文件、测试里的 BytesIO）就照常按行读。"""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.handle = None
+        self.fd = None
+        if sys.platform == "win32":
+            try:
+                import msvcrt
+                self.fd = stream.fileno()
+                self.handle = msvcrt.get_osfhandle(self.fd)
+                import ctypes
+                from ctypes import wintypes
+                self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                self._k32.PeekNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                                    ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+                self._k32.PeekNamedPipe.restype = wintypes.BOOL
+                self._k32.GetFileType.argtypes = [wintypes.HANDLE]
+                if self._k32.GetFileType(self.handle) != 3:          # FILE_TYPE_PIPE
+                    self.handle = None
+            except Exception:  # noqa: BLE001 —— 拿不到句柄：照常按行读
+                self.handle = None
+
+    def __iter__(self):
+        if self.handle is None:
+            yield from self.stream
+            return
+        import ctypes
+        from ctypes import wintypes
+        avail = wintypes.DWORD(0)
+        buf = b""
+        while True:
+            nl = buf.find(b"\n")
+            if nl >= 0:
+                line, buf = buf[:nl + 1], buf[nl + 1:]
+                yield line
+                continue
+            if not self._k32.PeekNamedPipe(self.handle, None, 0, None, ctypes.byref(avail), None):
+                break                                            # 管道断了（软件那头关了）：结束
+            if avail.value == 0:
+                time.sleep(POLL_S)
+                continue
+            data = os.read(self.fd, avail.value)                 # 管道里有这么多，读这么多：不会等
+            if not data:
+                break
+            buf += data
+        if buf.strip():
+            yield buf
+
+
 class Server:
     def __init__(self, inp=None, out=None, jobs=None, db=None):
-        self.inp = inp or sys.stdin.buffer
+        self.inp = inp or PolledPipe(sys.stdin.buffer)
         self.out = out or sys.stdout.buffer
         self._lock = threading.Lock()
         self._jobs, self._db = jobs, db
