@@ -1294,6 +1294,68 @@ class DirectorTests(unittest.TestCase):
         self.assertEqual((opts["subtitles"], opts["original_audio"]), (False, 0.3))
 
 
+class JianyingTabRowTests(unittest.TestCase):
+    """12-05：剪映右边面板那排标签挨得近，文字识别认成一整串“字幕文本动画朗读数字人”，找不到“朗读”。"""
+
+    def _img(self):
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", (2560, 1392), (37, 37, 40))
+        d = ImageDraw.Draw(img)
+        for a, b in ((1944, 1968), (1994, 2017), (2044, 2068), (2095, 2118), (2144, 2190)):
+            for x in range(a, b, 6):                       # 一个个“字”（字和字之间缝很窄）
+                d.rectangle((x, 52, x + 4, 64), fill=(220, 220, 220))
+        d.rectangle((2193, 54, 2197, 60), fill=(80, 200, 255))      # 后面的小钻石图标
+        return img
+
+    def test_finds_the_tab_inside_a_merged_row(self):
+        from app.edit import desktop
+        from app.edit.jy_auto import PANEL_TABS
+        img = self._img()
+        for text in ("字幕文本动画朗读数字人", "字幕 文本 动画 朗读 数字人◆"):
+            hit = desktop.find_in_row([{"text": text, "box": (1940, 48, 2205, 68), "score": 0.9}], "朗读", PANEL_TABS,
+                                      region=(0.55, 0.0, 1.0, 0.6), size=img.size, img=img)
+            self.assertTrue(2095 <= desktop.center(hit)[0] <= 2118, (text, hit))
+
+    def test_without_the_picture_it_estimates_close_enough(self):
+        from app.edit import desktop
+        from app.edit.jy_auto import PANEL_TABS
+        hit = desktop.find_in_row([{"text": "字幕文本动画朗读数字人", "box": (1944, 48, 2190, 68)}], "朗读", PANEL_TABS)
+        self.assertTrue(2085 <= desktop.center(hit)[0] <= 2125, hit)
+
+    def test_a_read_aloud_button_is_not_a_tab_row(self):
+        from app.edit import desktop
+        from app.edit.jy_auto import PANEL_TABS
+        for text in ("文本朗读", "朗读", "开始朗读", "朗读音色字幕"):
+            self.assertIsNone(desktop.find_in_row([{"text": text, "box": (0, 0, 80, 20)}], "朗读", PANEL_TABS), text)
+
+    def test_row_words(self):
+        from app.edit.desktop import row_words
+        self.assertEqual(row_words("字幕 文本动画 朗读数字人◆", ("字幕", "文本", "动画", "朗读", "数字人")),
+                         ["字幕", "文本", "动画", "朗读", "数字人"])
+
+
+class BlankPageTests(unittest.TestCase):
+    """12-04：她的浏览器停在一张空白页（about:blank）上，去找私信入口当然找不到。"""
+
+    def _inbox(self, url):
+        from app.douyin.inbox import Inbox
+        ib = Inbox.__new__(Inbox)
+        ib.b = mock.Mock()
+        ib.b.page.url = url
+        ib.b.sel = {"home_url": "https://www.douyin.com/"}
+        return ib
+
+    def test_goes_back_to_douyin_first(self):
+        ib = self._inbox("about:blank")
+        ib._back_on_douyin()
+        ib.b.goto.assert_called_once_with("https://www.douyin.com/")
+
+    def test_stays_when_already_on_douyin(self):
+        ib = self._inbox("https://www.douyin.com/?recommend=1")
+        ib._back_on_douyin()
+        ib.b.goto.assert_not_called()
+
+
 def tempfile_dir() -> str:
     import tempfile
     return tempfile.mkdtemp()

@@ -253,6 +253,12 @@ def closest_voice(want: str, seen: list[str], cutoff: float = 0.75) -> str:
     return best if score >= cutoff and best != want else ""
 
 
+# 选中字幕以后右边属性面板最上面那排标签（找“朗读”时用来认整串）
+PANEL_TABS = ("字幕", "文本", "动画", "朗读", "数字人", "跟踪", "智能字幕")
+PANEL_WAIT_S = 20
+LANGDU_MISREADS = ("朗渎", "郎读", "朗讀", "朗诀", "郎渎")
+
+
 class AutoError(RuntimeError):
     pass
 
@@ -681,9 +687,28 @@ class _Run:
     def _p_panel(self) -> None:
         self.step = "打开“朗读”"
         self.say(self.step)
-        tab = self.scr.wait(("朗读",), 8, region=(0.55, 0.0, 1.0, 0.6), exact=True, tag="panel")
+        region = (0.55, 0.0, 1.0, 0.6)
+        end = time.time() + PANEL_WAIT_S                 # 电脑卡（12-05 剪映提示“系统资源不足”）时面板出来得慢
+        tab = None
+        while tab is None:
+            tab = self.scr.wait(("朗读",), 3, region=region, exact=True, tag="panel")
+            if tab is None:
+                # 一排标签挨得近，常被认成一整串“字幕文本动画朗读数字人”：在串里切出“朗读”那一块
+                tab = desktop.find_in_row(self.scr.items, "朗读", PANEL_TABS, region=region, size=self.scr.size,
+                                          img=self.scr.img)
+            if tab is None:
+                # 小字常认错一个字（朗渎 / 郎读……）：只认这一排标签附近的、两个字的
+                tab = self.scr.find(LANGDU_MISREADS, region=(0.70, 0.0, 1.0, 0.12), exact=True)
+            if tab is None:
+                # 字太小：把右边面板最上面那一条放大再认一遍
+                zoomed = self.scr.zoom((0.70, 0.0, 1.0, 0.12), 2.0)
+                tab = desktop.find_text(zoomed, ("朗读",), exact=True) or desktop.find_in_row(
+                    zoomed, "朗读", PANEL_TABS, img=self.scr.img)
+            if tab is None and time.time() >= end:
+                break
         if not tab:
             raise AutoError("右边的属性面板里没找到“朗读”（选中字幕以后才会出现）")
+        log.info("找到“朗读”：%s", tab.get("box"))
         self.scr.click(tab)
         time.sleep(1.5)
         self.phase = "voice"

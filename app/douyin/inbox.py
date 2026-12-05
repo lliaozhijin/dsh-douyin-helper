@@ -714,9 +714,24 @@ class Inbox:
         self._notice_blank = False   # 面板里明确写着“没有消息”
 
     # ---------- @ 我的（右上角“通知” → “互动消息”面板） ----------
+    def _back_on_douyin(self) -> None:
+        """当前标签页不在抖音上（12-04 实测是一张空白页 about:blank，整页什么都没有，当然找不到私信入口）：
+        先回抖音首页再找。"""
+        url = self._here()
+        if "douyin.com" in url:
+            return
+        log.warning("她的浏览器停在了「%s」，不是抖音页面：先回抖音首页", url or "（空）")
+        try:
+            self.b.goto(self.b.sel["home_url"])
+            self.b.pause(2, 3)
+            self.b.check_captcha()
+        except Exception as e:  # noqa: BLE001
+            log.warning("回抖音首页没成功：%s", e)
+
     def open_notice_panel(self) -> bool:
         if self.b.find("notice_panel", timeout=800) is not None:
             return True
+        self._back_on_douyin()
         entry = self.b.find("notice_entry", timeout=4000)
         if entry is None:
             log.warning("没找到“通知”入口（当前页面：%s）", self._here())
@@ -1473,6 +1488,7 @@ class Inbox:
         self._notice_out_of_the_way()
         if self._dm_panel_open():
             return True
+        self._back_on_douyin()
         entry = self.b.find("dm_entry", timeout=4000)
         if entry is None:
             log.warning("没找到“私信”入口（当前页面：%s）", self._here())

@@ -321,6 +321,101 @@ def find_text(items: list[dict], targets, region=None, exact: bool = False, size
     return best
 
 
+def find_in_row(items: list[dict], want: str, tabs, region=None, size=None, img=None) -> dict | None:
+    """一排挨得很近的标签（“字幕 文本 动画 朗读 数字人”）常被认成一整串“字幕文本动画朗读数字人”，
+    一模一样地找就找不到（12-05 剪映实测）。在这种整串里找 want，按它在串里的位置切出那一小块来点。
+    row_words：这一排里别的标签，整串里除了 want 只能是这些字（免得把“文本朗读”按钮这种认成标签）。"""
+    want = _sq(want)
+    allowed = [_sq(w) for w in tabs if _sq(w)]
+    for it in items:
+        t = _sq(it.get("text"))
+        if want not in t or t == want:
+            continue
+        rest, others = t, 0
+        for w in sorted(set(allowed + [want]), key=len, reverse=True):
+            if w != want:
+                others += rest.count(w)
+            rest = rest.replace(w, "")
+        if re.sub(r"[^\w]", "", rest) or others < 2:   # 还剩别的字 / 只是“文本朗读”这种按钮：不是这一排标签
+            continue
+        if region and size:
+            cx, cy = (it["box"][0] + it["box"][2]) / 2, (it["box"][1] + it["box"][3]) / 2
+            if not (region[0] * size[0] <= cx <= region[2] * size[0] and region[1] * size[1] <= cy <= region[3] * size[1]):
+                continue
+        hit = locate_in_row(img, it, want, allowed + [want])
+        if hit is not None:
+            return hit
+    return None
+
+
+def row_words(text: str, words) -> list[str]:
+    """把认成一整串的标签切回一个个词（按已知的词从长到短匹配；图标之类的符号不算）。"""
+    t = re.sub(r"[^\w]", "", _sq(text))
+    known = sorted({_sq(w) for w in words if _sq(w)}, key=len, reverse=True)
+    out, i = [], 0
+    while i < len(t):
+        w = next((k for k in known if t.startswith(k, i)), None)
+        if w is None:
+            if out and out[-1] not in known:
+                out[-1] += t[i]
+            else:
+                out.append(t[i])
+            i += 1
+        else:
+            out.append(w)
+            i += len(w)
+    return out
+
+
+def ink_groups(img, box) -> list[tuple[int, int]]:
+    """一行字里一块块的字（按列看哪里有比背景亮 / 暗得多的像素，隔得远的分成不同块）：[(左, 右)]，整张图的坐标。"""
+    x1, y1, x2, y2 = box
+    part = img.crop((x1, y1, x2, y2)).convert("L")
+    w, h = part.size
+    if w < 4 or h < 4:
+        return []
+    px = part.load()
+    vals = sorted(px[x, y] for x in range(w) for y in range(h))
+    bg = vals[len(vals) // 2]
+    ink = [any(abs(px[x, y] - bg) > 60 for y in range(h)) for x in range(w)]
+    gap_min = max(6, int(h * 0.6))                   # 字和字之间的缝很窄，标签和标签之间宽
+    groups, start, last = [], None, None
+    for x, on in enumerate(ink):
+        if on:
+            if start is None:
+                start = x
+            elif x - last > gap_min:
+                groups.append((start, last))
+                start = x
+            last = x
+    if start is not None:
+        groups.append((start, last))
+    return [(x1 + a, x1 + b + 1) for a, b in groups]
+
+
+def locate_in_row(img, item: dict, want: str, words) -> dict | None:
+    """整串标签里 want 那一块的位置：先按像素里一块块的字对上词（准），对不上再按字数比例估。"""
+    want = _sq(want)
+    seq = row_words(item.get("text"), words)
+    if want not in seq:
+        return None
+    k = seq.index(want)
+    x1, y1, x2, y2 = item["box"]
+    pad = max(2, (y2 - y1) // 4)
+    if img is not None:
+        try:
+            groups = ink_groups(img, (max(0, x1 - pad), y1, x2 + pad, y2))
+        except Exception:  # noqa: BLE001
+            groups = []
+        if len(groups) >= len(seq) and len(groups) <= len(seq) + 2:   # 多出来的是后面的小图标
+            a, b = groups[k]
+            return {"text": want, "box": (a, y1, b, y2), "score": item.get("score", 0)}
+    total = sum(len(w) for w in seq) + 2 * (len(seq) - 1)             # 估：词和词之间大约隔两个字宽
+    cw = (x2 - x1) / max(1, total)
+    a = x1 + cw * (sum(len(w) for w in seq[:k]) + 2 * k)
+    return {"text": want, "box": (int(a), y1, int(a + cw * len(want)), y2), "score": item.get("score", 0)}
+
+
 def center(it: dict, offset: tuple[int, int] = (0, 0)) -> tuple[int, int]:
     b = it["box"]
     return (b[0] + b[2]) // 2 + offset[0], (b[1] + b[3]) // 2 + offset[1]
